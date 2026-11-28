@@ -402,7 +402,7 @@ const server = http.createServer(async (req, res) => {
         demoNotice: {
           latestVersion: "0.9.0",
           nonce: String(Date.now()),
-          expiresAt: Date.now() + 28000
+          expiresAt: Date.now() + 180000
         }
       });
       ensureDaemonRunning();

@@ -269,6 +269,7 @@ async function main() {
       if (!everConnected) {
         everConnected = true;
         firstConnectedAt = Date.now();
+        console.log(`[Antigravity Themes] Connected to Antigravity on port ${cdp.port} (${cdp.pages.length} page(s))`);
       }
       disconnectedTicks = 0;
 

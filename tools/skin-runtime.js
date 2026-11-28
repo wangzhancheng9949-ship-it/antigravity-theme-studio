@@ -630,15 +630,35 @@ export function buildHudMountExpression(options = {}) {
     }
 
     const detectZh = () => {
-      const btns = document.querySelectorAll("button, a, [role='button']");
-      for (let i = 0; i < btns.length && i < 80; i++) {
-        const t = (btns[i].textContent || "").trim();
+      const nodes = document.querySelectorAll("button, a, [role='button'], span, div");
+      for (let i = 0; i < nodes.length && i < 200; i++) {
+        if (nodes[i].childElementCount > 3) continue;
+        const t = (nodes[i].textContent || "").trim();
         if (t === "设置" || t === "新建对话") return true;
         if (t === "Settings" || t === "New chat" || t === "New Conversation") return false;
       }
       return /^zh/i.test(navigator.language || "");
     };
     const isZh = detectZh();
+
+    const detectDark = () => {
+      try {
+        const bg = getComputedStyle(document.body).backgroundColor || "";
+        const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/i);
+        if (m) {
+          const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255;
+          return lum < 0.52;
+        }
+      } catch {}
+      return !document.documentElement.classList.contains("light");
+    };
+    const isDarkUi = detectDark();
+    const hudFg = isDarkUi ? "#ECEFF4" : "#18181B";
+    const hudCardBg = isDarkUi ? "rgba(24, 26, 36, 0.96)" : "rgba(255, 255, 255, 0.97)";
+    const hudHoverBg = isDarkUi ? "rgba(255, 255, 255, 0.11)" : "rgba(0, 0, 0, 0.07)";
+    const hudShadow = isDarkUi
+      ? "0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(124, 107, 240, 0.25)"
+      : "0 12px 32px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(124, 107, 240, 0.18)";
 
     const styleEl = document.createElement("style");
     styleEl.id = "agy-theme-studio-hud-style";
@@ -660,10 +680,10 @@ export function buildHudMountExpression(options = {}) {
         height: 26px;
         padding: 0 8px;
         border-radius: 6px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--foreground, currentColor);
-        opacity: 0.68;
+        border: 1px solid rgba(124, 107, 240, 0.28);
+        background: rgba(124, 107, 240, 0.10);
+        color: \${hudFg};
+        opacity: 0.88;
         font-size: 12px;
         font-weight: 500;
         line-height: 1;
@@ -674,8 +694,8 @@ export function buildHudMountExpression(options = {}) {
       }
       #agy-hud-quick-btn:hover {
         opacity: 1;
-        background: rgba(127, 127, 140, 0.15);
-        border-color: rgba(127, 127, 140, 0.22);
+        background: \${hudHoverBg};
+        border-color: rgba(124, 107, 240, 0.55);
       }
       #agy-hud-quick-btn:active {
         transform: scale(0.96);
@@ -686,38 +706,37 @@ export function buildHudMountExpression(options = {}) {
         padding: 0;
         justify-content: center;
         border-radius: 8px;
-        background: rgba(127, 127, 140, 0.10);
       }
       #agy-hud-quick-dot {
         width: 6px;
         height: 6px;
         border-radius: 999px;
-        background: var(--primary, #7c6bf0);
-        box-shadow: 0 0 0 2px rgba(124, 107, 240, 0.28);
+        background: #8b5cf6;
+        box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.32);
         flex-shrink: 0;
       }
       #agy-hud-card-wrap {
         position: fixed;
-        right: 18px;
-        bottom: 58px;
-        z-index: 9999;
+        right: 20px;
+        bottom: 62px;
+        z-index: 2147483000;
         pointer-events: auto;
         display: flex;
         flex-direction: column;
         gap: 8px;
-        max-width: 308px;
+        max-width: 318px;
       }
       .agy-hud-capsule {
-        background: var(--card, #1d202a);
-        color: var(--foreground, #eceff4);
-        border: 1px solid rgba(124, 107, 240, 0.42);
+        background: \${hudCardBg};
+        color: \${hudFg};
+        border: 1px solid rgba(124, 107, 240, 0.68);
         border-radius: 12px;
-        padding: 11px 13px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+        padding: 12px 14px;
+        box-shadow: \${hudShadow};
         backdrop-filter: blur(16px);
         -webkit-backdrop-filter: blur(16px);
         font-size: 12.5px;
-        line-height: 1.45;
+        line-height: 1.48;
         animation: agyHudSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
       }
       @keyframes agyHudSlideUp {
@@ -729,60 +748,60 @@ export function buildHudMountExpression(options = {}) {
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        font-weight: 600;
-        font-size: 12.5px;
+        font-weight: 650;
+        font-size: 13px;
       }
       .agy-hud-close {
         border: none;
         background: transparent;
-        color: inherit;
-        opacity: 0.55;
+        color: \${hudFg};
+        opacity: 0.6;
         cursor: pointer;
-        font-size: 14px;
+        font-size: 15px;
         line-height: 1;
-        padding: 2px 4px;
+        padding: 2px 5px;
         border-radius: 4px;
       }
-      .agy-hud-close:hover { opacity: 1; background: rgba(127, 127, 140, 0.16); }
+      .agy-hud-close:hover { opacity: 1; background: \${hudHoverBg}; }
       .agy-hud-sub {
-        margin-top: 4px;
+        margin-top: 5px;
         font-size: 11.5px;
-        opacity: 0.75;
+        opacity: 0.82;
       }
       .agy-hud-actions {
-        margin-top: 9px;
+        margin-top: 10px;
         display: flex;
         align-items: center;
-        gap: 7px;
+        gap: 8px;
         flex-wrap: wrap;
       }
       .agy-hud-btn-pri {
         border: none;
-        background: var(--primary, #7c6bf0);
-        color: var(--primary-foreground, #ffffff);
-        padding: 5px 10px;
+        background: linear-gradient(135deg, #7c6bf0, #4f7df3);
+        color: #ffffff;
+        padding: 5px 11px;
         border-radius: 7px;
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
       }
       .agy-hud-btn-pri:hover { filter: brightness(1.08); }
-      .agy-hud-btn-pri:disabled { opacity: 0.65; cursor: default; }
+      .agy-hud-btn-pri:disabled { opacity: 0.68; cursor: default; }
       .agy-hud-btn-sec {
-        border: 1px solid rgba(127, 127, 140, 0.28);
-        background: rgba(127, 127, 140, 0.10);
-        color: inherit;
-        padding: 4px 9px;
+        border: 1px solid rgba(127, 127, 140, 0.35);
+        background: \${hudHoverBg};
+        color: \${hudFg};
+        padding: 4px 10px;
         border-radius: 7px;
         font-size: 11.5px;
         cursor: pointer;
       }
-      .agy-hud-btn-sec:hover { background: rgba(127, 127, 140, 0.20); }
+      .agy-hud-btn-sec:hover { border-color: rgba(124, 107, 240, 0.55); }
       .agy-hud-btn-muted {
         border: none;
         background: transparent;
-        color: inherit;
-        opacity: 0.58;
+        color: \${hudFg};
+        opacity: 0.62;
         font-size: 11px;
         cursor: pointer;
         padding: 3px 5px;
@@ -855,18 +874,17 @@ export function buildHudMountExpression(options = {}) {
         if (!qBtn.isConnected) return;
         const vh = window.innerHeight;
         let settingsEl = null;
-        const candidates = document.querySelectorAll("button, a, [role='button']");
+        const candidates = document.querySelectorAll("button, a, [role='button'], div, span");
         for (let i = 0; i < candidates.length; i++) {
           const el = candidates[i];
-          if (el.id === "agy-hud-quick-btn") continue;
-          const r = el.getBoundingClientRect();
-          if (r.width < 20 || r.height < 18 || r.height > 54) continue;
-          if (r.left > 140 || r.bottom < vh - 90) continue;
+          if (el.id === "agy-hud-quick-btn" || el.childElementCount > 4) continue;
           const txt = (el.textContent || "").trim();
-          if (/^(设置|Settings)$/i.test(txt)) {
-            settingsEl = el;
-            break;
-          }
+          if (!/^(⚙\\s*)?(设置|Settings)$/i.test(txt)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 16 || r.height < 14 || r.height > 56) continue;
+          if (r.left > 160 || r.bottom < vh - 96) continue;
+          settingsEl = (el.tagName === "SPAN" && el.parentElement) ? el.parentElement : el;
+          break;
         }
 
         if (settingsEl) {
