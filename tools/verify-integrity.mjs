@@ -12,7 +12,12 @@ import {
   decodeThemeShareCode,
   resolveEffectiveThemeId
 } from "./platform.mjs";
-import { buildPageApplyExpression } from "./skin-runtime.js";
+import {
+  buildPageApplyExpression,
+  buildDaemonTickExpression,
+  buildHudMountExpression,
+  buildFullCleanupExpression
+} from "./skin-runtime.js";
 import { compareSemver } from "./updater.mjs";
 
 const HEX6_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -67,11 +72,24 @@ for (const t of catalog.themes) {
   new Function("return " + expr);
 }
 
-// Gallery sync check
+// Gallery sync & inline script AST check
 const html = fs.readFileSync(galleryPath, "utf8");
 for (const id of seenIds) {
   assert.ok(html.includes(`"id": "${id}"`), `Theme "${id}" is not synced into gallery/index.html (run npm run sync)`);
 }
+const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+assert.ok(scriptMatch, "Missing inline <script> in gallery/index.html");
+new Function(scriptMatch[1]);
+
+// In-App HUD & Daemon tick AST checks
+new Function("return " + buildDaemonTickExpression({ expectedThemeSig: "sig", expectTheme: true, expectedHudSig: "hud" }));
+new Function("return " + buildHudMountExpression({
+  localVersion: "0.5.0",
+  showQuickButton: true,
+  updateNotice: { currentVersion: "0.4.0", latestVersion: "0.5.0", isDemo: false },
+  flashToast: { id: "1", text: "Updated" }
+}));
+new Function("return " + buildFullCleanupExpression());
 
 // Schedule & SemVer checks
 assert.equal(
@@ -81,6 +99,6 @@ assert.equal(
   ),
   "d"
 );
-assert.equal(compareSemver("0.4.0", "0.3.0"), 1);
+assert.equal(compareSemver("0.5.0", "0.4.0"), 1);
 
 console.log(`✅ Integrity check passed: ${catalog.themes.length} themes verified (100% WCAG AA+, AST valid, gallery synced).`);

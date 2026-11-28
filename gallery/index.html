@@ -291,7 +291,7 @@
     <div class="brand">
       <div class="brand-logo">A</div>
       <div>
-        <h1>Antigravity Theme Studio <span id="verTag" style="font-size:11px;opacity:0.65;font-weight:500;">v0.4</span></h1>
+        <h1>Antigravity Theme Studio <span id="verTag" style="font-size:11px;opacity:0.65;font-weight:500;">v0.5</span></h1>
         <p id="brandSubtitle">24 套精选配色 · 可视化调色工坊 · 昼夜定时护眼 · 一键热更新</p>
       </div>
     </div>
@@ -330,7 +330,7 @@
             <span class="mock-dot" style="background:#27c93f"></span>
           </div>
           <span id="mockTitle">Antigravity — Terracotta Charcoal</span>
-          <span style="opacity:0.55">v0.2 Studio</span>
+          <span style="opacity:0.55">v0.5 Studio</span>
         </div>
         <div class="mock-body">
           <div class="mock-sidebar">
@@ -359,10 +359,15 @@
 
       <div class="persist-banner">
         <div>
-          <strong>🚀 重启自动保持 & 跨平台桌面启动器</strong>
-          <span style="color:var(--page-muted);margin-left:6px;">一键生成桌面图标（兼容汉化，Win/macOS/Linux 通用），启动即自动恢复你的主题、壁纸与昼夜日程。</span>
+          <strong id="persistBannerTitle">🚀 客户端快捷换肤 · 新版胶囊提醒 · 桌面启动器</strong>
+          <span id="persistBannerDesc" style="color:var(--page-muted);margin-left:6px;">自动在 Antigravity 左下角「设置」旁挂载「🎨 换肤」(Alt+Shift+T)，并在 GitHub 发布新版本时于右下角浮现一键热升级胶囊。</span>
         </div>
-        <button class="secondary-btn" id="createLauncherBtn" style="border-color:var(--page-accent);font-weight:600;">📌 生成桌面「Antigravity 主题版」启动器</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="toggle-btn active" id="hudQuickToggle" title="在 Antigravity 左下角「设置」旁显示「🎨 换肤」按钮">🎨 左下角换肤入口：开</button>
+          <button class="toggle-btn active" id="hudNoticeToggle" title="每 6 小时静默检测新版本，有新版时在客户端右下角弹出胶囊提醒">🔔 客户端新版提醒：开</button>
+          <button class="secondary-btn" id="previewNoticeBtn" title="立即在你的 Antigravity 右下角弹出一次升级胶囊演示效果">✨ 在客户端预览提醒</button>
+          <button class="secondary-btn" id="createLauncherBtn" style="border-color:var(--page-accent);font-weight:600;">📌 生成桌面「Antigravity 主题版」启动器</button>
+        </div>
       </div>
 
       <div class="params-grid">
@@ -1272,6 +1277,14 @@
       document.getElementById('liveApplyBtn').textContent = en ? '⚡ Apply & Save Live' : '⚡ 一键实时换肤并保存';
       document.getElementById('shareCurrentBtn').textContent = en ? '🔗 Copy Share Code' : '🔗 复制主题分享码';
       document.getElementById('createLauncherBtn').textContent = en ? '📌 Generate Persistent Desktop Launcher' : '📌 生成桌面「Antigravity 主题版」启动器';
+      document.getElementById('persistBannerTitle').textContent = en
+        ? '🚀 In-App Quick Switch · Update Capsule · Desktop Launcher'
+        : '🚀 客户端快捷换肤 · 新版胶囊提醒 · 桌面启动器';
+      document.getElementById('persistBannerDesc').textContent = en
+        ? 'Adds a subtle "🎨 Themes" button (Alt+Shift+T) next to Settings in Antigravity and gently notifies you when new releases drop.'
+        : '自动在 Antigravity 左下角「设置」旁挂载「🎨 换肤」(Alt+Shift+T)，并在 GitHub 发布新版本时于右下角浮现一键热升级胶囊。';
+      document.getElementById('previewNoticeBtn').textContent = en ? '✨ Preview In-App Alert' : '✨ 在客户端预览提醒';
+      syncHudToggleLabels();
 
       const all = getAllThemes();
       const counts = {
@@ -1530,6 +1543,9 @@
           badge.style.color = '#facc15';
         }
         const st = data.state || {};
+        hudShowQuick = st.showQuickButton !== false;
+        hudAutoUpdate = st.autoCheckUpdate !== false;
+        syncHudToggleLabels();
         populateScheduleSelects(st.dayThemeId, st.nightThemeId);
         document.getElementById('dayStartInput').value = st.dayStart || '07:30';
         document.getElementById('nightStartInput').value = st.nightStart || '19:00';
@@ -1802,7 +1818,68 @@
       copyText(`${t.zhName} | 预设:${t.native.preset} | 背景:${t.native.background.replace('#','')} | 前景:${t.native.foreground.replace('#','')} | 强调:${t.native.accent.replace('#','')}`, '完整配方');
     });
 
-    let latestUpdateInfo = null;
+    var latestUpdateInfo = null;
+    var hudShowQuick = true;
+    var hudAutoUpdate = true;
+
+    function syncHudToggleLabels() {
+      const en = uiLang === 'en';
+      const qEl = document.getElementById('hudQuickToggle');
+      const nEl = document.getElementById('hudNoticeToggle');
+      if (qEl) {
+        qEl.classList.toggle('active', hudShowQuick);
+        qEl.textContent = en
+          ? `🎨 Quick Entry: ${hudShowQuick ? 'ON' : 'OFF'}`
+          : `🎨 左下角换肤入口：${hudShowQuick ? '开' : '关'}`;
+      }
+      if (nEl) {
+        nEl.classList.toggle('active', hudAutoUpdate);
+        nEl.textContent = en
+          ? `🔔 In-App Update Alert: ${hudAutoUpdate ? 'ON' : 'OFF'}`
+          : `🔔 客户端新版提醒：${hudAutoUpdate ? '开' : '关'}`;
+      }
+    }
+
+    async function saveHudSettings(patch) {
+      if (!location.protocol.startsWith('http') || location.hostname.endsWith('github.io')) {
+        showToast('请下载本地版运行以配置客户端内挂件');
+        return;
+      }
+      const res = await fetch('/api/hud-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        syncHudToggleLabels();
+        showToast(data.connected ? '✅ 已实时同步至 Antigravity 客户端' : '💾 已保存配置，启动客户端后自动生效');
+      }
+    }
+
+    document.getElementById('hudQuickToggle').addEventListener('click', () => {
+      hudShowQuick = !hudShowQuick;
+      saveHudSettings({ showQuickButton: hudShowQuick });
+    });
+
+    document.getElementById('hudNoticeToggle').addEventListener('click', () => {
+      hudAutoUpdate = !hudAutoUpdate;
+      saveHudSettings({ autoCheckUpdate: hudAutoUpdate });
+    });
+
+    document.getElementById('previewNoticeBtn').addEventListener('click', async () => {
+      if (!location.protocol.startsWith('http') || location.hostname.endsWith('github.io')) {
+        showToast('请下载本地版运行以在 Antigravity 客户端内预览升级胶囊');
+        return;
+      }
+      const res = await fetch('/api/preview-notice', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok && data.connected) {
+        showToast('✨ 已在你的 Antigravity 右下角弹出新版本胶囊演示，快切回客户端看看吧！');
+      } else {
+        showToast('🟡 当前未检测到已开启调试端口的 Antigravity 窗口，请用「Antigravity 主题版」启动客户端');
+      }
+    });
 
     async function checkAppUpdate(silent = false) {
       const btn = document.getElementById('updateBtn');

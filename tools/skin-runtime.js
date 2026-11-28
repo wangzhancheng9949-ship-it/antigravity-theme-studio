@@ -442,7 +442,10 @@ export function buildPageApplyExpression(options) {
     if (!window.__agyInteractionHooked) {
       window.__agyInteractionHooked = true;
       window.__agyLastUserInputAt = 0;
-      const markInput = () => { window.__agyLastUserInputAt = Date.now(); };
+      const markInput = (ev) => {
+        if (ev && ev.target && ev.target.closest && ev.target.closest("#agy-theme-studio-hud")) return;
+        window.__agyLastUserInputAt = Date.now();
+      };
       window.addEventListener("pointerdown", markInput, true);
       window.addEventListener("keydown", markInput, true);
 
@@ -469,6 +472,7 @@ export function buildPageApplyExpression(options) {
       // 精准识别用户在官方「设置 → 外观」面板中点击内置预设选项或官方三色输入框的操作
       window.addEventListener("click", (ev) => {
         if (window.__agyApplyingLock) return;
+        if (ev.target && ev.target.closest && ev.target.closest("#agy-theme-studio-hud")) return;
         const el = ev.target && ev.target.closest ? ev.target.closest('[role="option"], [role="menuitemradio"], button') : null;
         if (!el) return;
         const txt = (el.textContent || "").trim();
@@ -529,6 +533,520 @@ export function buildPageApplyExpression(options) {
 export function buildPageResetExpression() {
   return `(() => {
     for (const id of ["antigravity-pro-skin-v1", "antigravity-theme-studio-v2"]) {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    }
+    return { ok: true };
+  })()`;
+}
+
+export function computeHudSignature({
+  localVersion = "0.0.0",
+  showQuickButton = true,
+  updateNotice = null,
+  flashToast = null
+} = {}) {
+  const upKey = updateNotice
+    ? `${updateNotice.latestVersion}:${updateNotice.isDemo ? "demo" : "real"}:${updateNotice.nonce || ""}`
+    : "none";
+  const toastKey = flashToast ? `${flashToast.id}:${flashToast.text}` : "none";
+  return `hud-v1|${localVersion}|${showQuickButton ? 1 : 0}|${upKey}|${toastKey}`;
+}
+
+/**
+ * 守护进程单次轻量心跳：原子读取待执行动作 + 检查皮肤签名 + 检查 HUD 签名
+ */
+export function buildDaemonTickExpression({
+  expectedThemeSig = "",
+  expectTheme = false,
+  expectedHudSig = ""
+} = {}) {
+  return `(() => {
+    if (document.readyState === "loading" || !document.body || document.body.children.length === 0) {
+      return { notReady: true };
+    }
+    const action = window.__agyPendingAction || null;
+    if (action) {
+      window.__agyPendingAction = null;
+    }
+    let themeState = "IDLE";
+    if (${JSON.stringify(Boolean(expectTheme))}) {
+      if (window.__agyYieldedToNative) {
+        themeState = "YIELDED";
+      } else {
+        const styleEl = document.getElementById("antigravity-theme-studio-v2");
+        themeState = (styleEl && styleEl.getAttribute("data-sig") === ${JSON.stringify(expectedThemeSig)})
+          ? "OK"
+          : "NEEDS_APPLY";
+      }
+    }
+    const hudEl = document.getElementById("agy-theme-studio-hud");
+    const hudOk = Boolean(hudEl && hudEl.getAttribute("data-hud-sig") === ${JSON.stringify(expectedHudSig)});
+    return { action, themeState, hudOk };
+  })()`;
+}
+
+/**
+ * 在 Antigravity 客户端内挂载无侵入 HUD：
+ *   1. 左下角「⚙ 设置」同行右侧自动对齐「🎨 换肤」快捷按钮（侧栏收起时自动缩为迷你图标，弹窗打开时自动避让在遮罩层下方）
+ *   2. 右下角新版本微胶囊提醒（避开 EN 角标，支持客户端内直接一键后台热更新或忽略此版本）
+ *   3. 全局快捷键 Alt+Shift+T 一键唤起主题工坊
+ */
+export function buildHudMountExpression(options = {}) {
+  const hudSig = computeHudSignature(options);
+  const payload = JSON.stringify({
+    hudSig,
+    localVersion: options.localVersion || "0.5.0",
+    showQuickButton: options.showQuickButton !== false,
+    updateNotice: options.updateNotice || null,
+    flashToast: options.flashToast || null
+  });
+
+  return `(() => {
+    const cfg = ${payload};
+    if (!document.body) return { ok: false };
+
+    if (window.__agyHudAnchorTimer) {
+      clearInterval(window.__agyHudAnchorTimer);
+      window.__agyHudAnchorTimer = null;
+    }
+    if (window.__agyHudResizeHandler) {
+      window.removeEventListener("resize", window.__agyHudResizeHandler);
+      window.__agyHudResizeHandler = null;
+    }
+
+    const oldHud = document.getElementById("agy-theme-studio-hud");
+    if (oldHud) oldHud.remove();
+    const oldStyle = document.getElementById("agy-theme-studio-hud-style");
+    if (oldStyle) oldStyle.remove();
+
+    // 若既不显示快捷入口，也没有新版本或通知，则保持零 DOM 注入
+    if (!cfg.showQuickButton && !cfg.updateNotice && !cfg.flashToast) {
+      const dummy = document.createElement("meta");
+      dummy.id = "agy-theme-studio-hud";
+      dummy.setAttribute("data-hud-sig", cfg.hudSig);
+      document.head.appendChild(dummy);
+      return { ok: true, mode: "minimal" };
+    }
+
+    const detectZh = () => {
+      const btns = document.querySelectorAll("button, a, [role='button']");
+      for (let i = 0; i < btns.length && i < 80; i++) {
+        const t = (btns[i].textContent || "").trim();
+        if (t === "设置" || t === "新建对话") return true;
+        if (t === "Settings" || t === "New chat" || t === "New Conversation") return false;
+      }
+      return /^zh/i.test(navigator.language || "");
+    };
+    const isZh = detectZh();
+
+    const styleEl = document.createElement("style");
+    styleEl.id = "agy-theme-studio-hud-style";
+    styleEl.textContent = \`
+      #agy-theme-studio-hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 40;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      #agy-hud-quick-btn {
+        position: fixed;
+        pointer-events: auto;
+        z-index: 40;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        padding: 0 8px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--foreground, currentColor);
+        opacity: 0.68;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1;
+        cursor: pointer;
+        user-select: none;
+        transition: opacity 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+        white-space: nowrap;
+      }
+      #agy-hud-quick-btn:hover {
+        opacity: 1;
+        background: rgba(127, 127, 140, 0.15);
+        border-color: rgba(127, 127, 140, 0.22);
+      }
+      #agy-hud-quick-btn:active {
+        transform: scale(0.96);
+      }
+      #agy-hud-quick-btn.compact {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        justify-content: center;
+        border-radius: 8px;
+        background: rgba(127, 127, 140, 0.10);
+      }
+      #agy-hud-quick-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--primary, #7c6bf0);
+        box-shadow: 0 0 0 2px rgba(124, 107, 240, 0.28);
+        flex-shrink: 0;
+      }
+      #agy-hud-card-wrap {
+        position: fixed;
+        right: 18px;
+        bottom: 58px;
+        z-index: 9999;
+        pointer-events: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: 308px;
+      }
+      .agy-hud-capsule {
+        background: var(--card, #1d202a);
+        color: var(--foreground, #eceff4);
+        border: 1px solid rgba(124, 107, 240, 0.42);
+        border-radius: 12px;
+        padding: 11px 13px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        font-size: 12.5px;
+        line-height: 1.45;
+        animation: agyHudSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes agyHudSlideUp {
+        from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .agy-hud-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-weight: 600;
+        font-size: 12.5px;
+      }
+      .agy-hud-close {
+        border: none;
+        background: transparent;
+        color: inherit;
+        opacity: 0.55;
+        cursor: pointer;
+        font-size: 14px;
+        line-height: 1;
+        padding: 2px 4px;
+        border-radius: 4px;
+      }
+      .agy-hud-close:hover { opacity: 1; background: rgba(127, 127, 140, 0.16); }
+      .agy-hud-sub {
+        margin-top: 4px;
+        font-size: 11.5px;
+        opacity: 0.75;
+      }
+      .agy-hud-actions {
+        margin-top: 9px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .agy-hud-btn-pri {
+        border: none;
+        background: var(--primary, #7c6bf0);
+        color: var(--primary-foreground, #ffffff);
+        padding: 5px 10px;
+        border-radius: 7px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .agy-hud-btn-pri:hover { filter: brightness(1.08); }
+      .agy-hud-btn-pri:disabled { opacity: 0.65; cursor: default; }
+      .agy-hud-btn-sec {
+        border: 1px solid rgba(127, 127, 140, 0.28);
+        background: rgba(127, 127, 140, 0.10);
+        color: inherit;
+        padding: 4px 9px;
+        border-radius: 7px;
+        font-size: 11.5px;
+        cursor: pointer;
+      }
+      .agy-hud-btn-sec:hover { background: rgba(127, 127, 140, 0.20); }
+      .agy-hud-btn-muted {
+        border: none;
+        background: transparent;
+        color: inherit;
+        opacity: 0.58;
+        font-size: 11px;
+        cursor: pointer;
+        padding: 3px 5px;
+        margin-left: auto;
+      }
+      .agy-hud-btn-muted:hover { opacity: 0.95; text-decoration: underline; }
+    \`;
+    document.head.appendChild(styleEl);
+
+    const hudRoot = document.createElement("div");
+    hudRoot.id = "agy-theme-studio-hud";
+    hudRoot.setAttribute("data-hud-sig", cfg.hudSig);
+
+    const cardWrap = document.createElement("div");
+    cardWrap.id = "agy-hud-card-wrap";
+
+    const showMiniFeedback = (msg, durationMs = 2000) => {
+      const existing = document.getElementById("agy-hud-mini-feedback");
+      if (existing) existing.remove();
+      const box = document.createElement("div");
+      box.id = "agy-hud-mini-feedback";
+      box.className = "agy-hud-capsule";
+      box.style.padding = "8px 12px";
+      box.textContent = msg;
+      cardWrap.appendChild(box);
+      setTimeout(() => { try { box.remove(); } catch {} }, durationMs);
+    };
+
+    const triggerOpenStudio = () => {
+      window.__agyPendingAction = { type: "open-studio", ts: Date.now() };
+      showMiniFeedback(
+        isZh ? "🎨 正在打开主题工坊…" : "🎨 Opening Theme Studio…",
+        2200
+      );
+    };
+
+    if (cfg.showQuickButton) {
+      const qBtn = document.createElement("button");
+      qBtn.id = "agy-hud-quick-btn";
+      qBtn.type = "button";
+      const hasNotice = Boolean(cfg.updateNotice);
+      qBtn.title = isZh
+        ? (hasNotice ? \`打开主题工坊 (发现新版本 v\${cfg.updateNotice.latestVersion} · Alt+Shift+T)\` : "打开 Antigravity 主题工坊 (Alt+Shift+T)")
+        : (hasNotice ? \`Open Theme Studio (v\${cfg.updateNotice.latestVersion} available · Alt+Shift+T)\` : "Open Antigravity Theme Studio (Alt+Shift+T)");
+
+      const iconSpan = document.createElement("span");
+      iconSpan.textContent = "🎨";
+      iconSpan.style.fontSize = "13px";
+      const labelSpan = document.createElement("span");
+      labelSpan.id = "agy-hud-quick-label";
+      labelSpan.textContent = isZh ? "换肤" : "Themes";
+      qBtn.appendChild(iconSpan);
+      qBtn.appendChild(labelSpan);
+
+      if (hasNotice) {
+        const dot = document.createElement("span");
+        dot.id = "agy-hud-quick-dot";
+        qBtn.appendChild(dot);
+      }
+
+      qBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        // 如果用户之前临时关掉了更新胶囊，点换肤按钮除了打开工坊也会恢复可见
+        triggerOpenStudio();
+      });
+
+      hudRoot.appendChild(qBtn);
+
+      const syncAnchor = () => {
+        if (!qBtn.isConnected) return;
+        const vh = window.innerHeight;
+        let settingsEl = null;
+        const candidates = document.querySelectorAll("button, a, [role='button']");
+        for (let i = 0; i < candidates.length; i++) {
+          const el = candidates[i];
+          if (el.id === "agy-hud-quick-btn") continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 20 || r.height < 18 || r.height > 54) continue;
+          if (r.left > 140 || r.bottom < vh - 90) continue;
+          const txt = (el.textContent || "").trim();
+          if (/^(设置|Settings)$/i.test(txt)) {
+            settingsEl = el;
+            break;
+          }
+        }
+
+        if (settingsEl) {
+          const sr = settingsEl.getBoundingClientRect();
+          let sidebarRight = 0;
+          let cur = settingsEl.parentElement;
+          while (cur && cur !== document.body) {
+            const cr = cur.getBoundingClientRect();
+            if (cr.left <= 6 && cr.width >= 165 && cr.width <= 440 && cr.height > vh * 0.45) {
+              sidebarRight = cr.right;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (!sidebarRight && settingsEl.parentElement) {
+            const pr = settingsEl.parentElement.getBoundingClientRect();
+            if (pr.width >= 165 && pr.width <= 440) sidebarRight = pr.right;
+          }
+
+          if (sidebarRight >= 170) {
+            qBtn.classList.remove("compact");
+            labelSpan.style.display = "inline";
+            const bw = qBtn.offsetWidth || (isZh ? 58 : 74);
+            const bh = 26;
+            const left = Math.max(sr.right + 8, sidebarRight - bw - 10);
+            const top = Math.round(sr.top + (sr.height - bh) / 2);
+            qBtn.style.left = left + "px";
+            qBtn.style.top = top + "px";
+            qBtn.style.bottom = "auto";
+            return;
+          }
+        }
+
+        // 侧边栏收起或窄屏时：自动收缩为左下角精致单图标，不遮挡主界面
+        qBtn.classList.add("compact");
+        labelSpan.style.display = "none";
+        qBtn.style.left = "12px";
+        qBtn.style.top = "auto";
+        qBtn.style.bottom = "48px";
+      };
+
+      syncAnchor();
+      requestAnimationFrame(syncAnchor);
+      window.__agyHudResizeHandler = syncAnchor;
+      window.addEventListener("resize", syncAnchor);
+      window.__agyHudAnchorTimer = setInterval(syncAnchor, 1200);
+    }
+
+    // 新版本微胶囊提醒
+    const notice = cfg.updateNotice;
+    if (notice && (notice.isDemo || window.__agySessionClosedNotice !== notice.latestVersion)) {
+      const card = document.createElement("div");
+      card.id = "agy-hud-update-card";
+      card.className = "agy-hud-capsule";
+
+      const head = document.createElement("div");
+      head.className = "agy-hud-head";
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = isZh
+        ? \`🎨 主题工坊有新版本 v\${notice.latestVersion}\`
+        : \`🎨 Theme Studio v\${notice.latestVersion} Available\`;
+      const closeBtn = document.createElement("button");
+      closeBtn.className = "agy-hud-close";
+      closeBtn.type = "button";
+      closeBtn.textContent = "×";
+      closeBtn.title = isZh ? "暂时收起" : "Close for now";
+      closeBtn.addEventListener("click", () => {
+        if (!notice.isDemo) {
+          window.__agySessionClosedNotice = notice.latestVersion;
+        }
+        card.remove();
+      });
+      head.appendChild(titleSpan);
+      head.appendChild(closeBtn);
+
+      const sub = document.createElement("div");
+      sub.className = "agy-hud-sub";
+      sub.textContent = notice.isDemo
+        ? (isZh
+          ? \`演示预览（当前 v\${notice.currentVersion}）· 平时零打扰，仅在 GitHub 发布新版时弹出\`
+          : \`Demo preview (current v\${notice.currentVersion}) · Appears only when a new release is out\`)
+        : (isZh
+          ? \`当前版本 v\${notice.currentVersion} · 支持客户端内一键无损热更新\`
+          : \`Current v\${notice.currentVersion} · One-click lossless background update\`);
+
+      const actions = document.createElement("div");
+      actions.className = "agy-hud-actions";
+
+      const upBtn = document.createElement("button");
+      upBtn.className = "agy-hud-btn-pri";
+      upBtn.type = "button";
+      upBtn.textContent = isZh ? "⚡ 立即升级" : "⚡ Update Now";
+      upBtn.addEventListener("click", () => {
+        if (notice.isDemo) {
+          upBtn.disabled = true;
+          upBtn.textContent = isZh ? "✅ 演示完成" : "✅ Demo Complete";
+          sub.textContent = isZh
+            ? "真实新版本发布时，点此会自动拉取新皮肤并热重载守护进程！"
+            : "When a real update arrives, clicking here updates themes in the background!";
+          setTimeout(() => { try { card.remove(); } catch {} }, 2400);
+          return;
+        }
+        upBtn.disabled = true;
+        upBtn.textContent = isZh ? "⏳ 正在后台升级…" : "⏳ Updating…";
+        window.__agyPendingAction = { type: "self-update", ts: Date.now() };
+      });
+
+      const studioBtn = document.createElement("button");
+      studioBtn.className = "agy-hud-btn-sec";
+      studioBtn.type = "button";
+      studioBtn.textContent = isZh ? "打开工坊" : "Open Studio";
+      studioBtn.addEventListener("click", () => {
+        triggerOpenStudio();
+      });
+
+      actions.appendChild(upBtn);
+      actions.appendChild(studioBtn);
+
+      if (!notice.isDemo) {
+        const ignoreBtn = document.createElement("button");
+        ignoreBtn.className = "agy-hud-btn-muted";
+        ignoreBtn.type = "button";
+        ignoreBtn.textContent = isZh ? "忽略此版" : "Ignore";
+        ignoreBtn.addEventListener("click", () => {
+          window.__agySessionClosedNotice = notice.latestVersion;
+          window.__agyPendingAction = {
+            type: "dismiss-update",
+            version: notice.latestVersion,
+            ts: Date.now()
+          };
+          card.remove();
+        });
+        actions.appendChild(ignoreBtn);
+      }
+
+      card.appendChild(head);
+      card.appendChild(sub);
+      card.appendChild(actions);
+      cardWrap.appendChild(card);
+    }
+
+    // 一次性结果气泡（如后台自更新成功/失败反馈）
+    if (cfg.flashToast && window.__agyLastFlashToastId !== cfg.flashToast.id) {
+      window.__agyLastFlashToastId = cfg.flashToast.id;
+      showMiniFeedback(cfg.flashToast.text, 5200);
+    }
+
+    hudRoot.appendChild(cardWrap);
+    document.body.appendChild(hudRoot);
+
+    if (!window.__agyShortcutHooked) {
+      window.__agyShortcutHooked = true;
+      window.addEventListener("keydown", (e) => {
+        if (e.altKey && e.shiftKey && (e.code === "KeyT" || e.key === "T" || e.key === "t")) {
+          e.preventDefault();
+          window.__agyPendingAction = { type: "open-studio", ts: Date.now() };
+        }
+      });
+    }
+
+    return { ok: true, hudSig: cfg.hudSig };
+  })()`;
+}
+
+export function buildFullCleanupExpression() {
+  return `(() => {
+    if (window.__agyHudAnchorTimer) {
+      clearInterval(window.__agyHudAnchorTimer);
+      window.__agyHudAnchorTimer = null;
+    }
+    if (window.__agyHudResizeHandler) {
+      window.removeEventListener("resize", window.__agyHudResizeHandler);
+      window.__agyHudResizeHandler = null;
+    }
+    for (const id of [
+      "antigravity-pro-skin-v1",
+      "antigravity-theme-studio-v2",
+      "agy-theme-studio-hud",
+      "agy-theme-studio-hud-style"
+    ]) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }

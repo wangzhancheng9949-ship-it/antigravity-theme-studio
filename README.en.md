@@ -40,6 +40,7 @@ A cross-platform (**Windows · macOS · Linux**) visual theme studio, native CSS
 - **Persistent Across Restarts**: Lightweight background daemon and one-click launcher generator for Windows (`.lnk`), macOS (`.app`), and Linux (`.desktop`).
 - **Zero Dependencies**: Works out of the box using either system Node.js (`>=20`) or Antigravity's built-in runtime (`ELECTRON_RUN_AS_NODE=1`).
 - **Clean IP & MIT Licensed**: Ships with **24 curated palettes** (14 dark + 10 light, all WCAG AA/AAA verified—including Studio Originals plus Catppuccin, Tokyo Night, Dracula, Gruvbox, Ayu, Nord, Solarized, Rosé Pine, and Kanagawa) and 5 procedural SVG patterns plus local-only custom wallpaper support.
+- **In-App Quick Switch & Update Capsule (`v0.5`)**: Adds a subtle **`🎨 Themes`** button (`Alt+Shift+T`) right beside Antigravity's sidebar `Settings` button, and gently surfaces a bottom-right update capsule with 1-click lossless self-update only when a new GitHub Release drops.
 - **Bilingual Studio UI (`v0.4`)**: Instant English / Chinese UI toggle, live keyword search, and Origin-hardened loopback API.
 
 ---
@@ -60,7 +61,7 @@ Please read https://raw.githubusercontent.com/wangzhancheng9949-ship-it/antigrav
 - **macOS**: `chmod +x start-studio.command && ./start-studio.command`
 - **Linux**: `chmod +x start-studio.sh && ./start-studio.sh`
 
-Your browser will open **`http://127.0.0.1:3399`**, where you can live-preview all 14 themes, overlay procedural/custom wallpapers, apply skins in real time, and generate a persistent desktop launcher.
+Your browser will open **`http://127.0.0.1:3399`**, where you can live-preview all 24 themes, overlay procedural/custom wallpapers, apply skins in real time, and generate a persistent desktop launcher.
 
 ---
 

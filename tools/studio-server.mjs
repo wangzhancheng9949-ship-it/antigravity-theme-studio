@@ -59,7 +59,14 @@ async function discoverAntigravityCDP() {
       });
       if (!res.ok) continue;
       const list = await res.json();
-      const pages = list.filter((p) => p.type === "page" && p.webSocketDebuggerUrl);
+      const pages = list.filter(
+        (p) =>
+          p.type === "page" &&
+          p.webSocketDebuggerUrl &&
+          p.url &&
+          p.url !== "about:blank" &&
+          !p.url.startsWith("devtools://")
+      );
       if (pages.length > 0) return { connected: true, port, pages };
     } catch {}
   }
@@ -131,6 +138,35 @@ async function applyThemeToRunningPages(theme, state) {
     } catch {}
   }
   return { connected: true, applied, mappedVars, port: cdp.port };
+}
+
+async function syncHudToRunningPages(state) {
+  const cdp = await discoverAntigravityCDP();
+  if (!cdp.connected) return { connected: false, synced: 0 };
+  const localVersion = getLocalVersion();
+  const { buildHudMountExpression } = await loadRuntime();
+  let updateNotice = null;
+  if (state.demoNotice && state.demoNotice.expiresAt > Date.now()) {
+    updateNotice = {
+      currentVersion: localVersion,
+      latestVersion: state.demoNotice.latestVersion || "0.9.0",
+      isDemo: true,
+      nonce: state.demoNotice.nonce || ""
+    };
+  }
+  const expr = buildHudMountExpression({
+    localVersion,
+    showQuickButton: state.showQuickButton !== false,
+    updateNotice
+  });
+  let synced = 0;
+  for (const page of cdp.pages) {
+    try {
+      await evalInPage(page.webSocketDebuggerUrl, expr);
+      synced++;
+    } catch {}
+  }
+  return { connected: true, synced, port: cdp.port };
 }
 
 async function readJsonBody(req) {
@@ -346,6 +382,32 @@ const server = http.createServer(async (req, res) => {
       ensureDaemonRunning();
       const result = createCrossPlatformLauncher();
       sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/hud-settings") {
+      const body = await readJsonBody(req);
+      const patch = {};
+      if (typeof body.showQuickButton === "boolean") patch.showQuickButton = body.showQuickButton;
+      if (typeof body.autoCheckUpdate === "boolean") patch.autoCheckUpdate = body.autoCheckUpdate;
+      const savedState = saveUserState(patch);
+      ensureDaemonRunning();
+      const live = await syncHudToRunningPages(savedState);
+      sendJson(res, 200, { ok: true, state: savedState, ...live });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/preview-notice") {
+      const savedState = saveUserState({
+        demoNotice: {
+          latestVersion: "0.9.0",
+          nonce: String(Date.now()),
+          expiresAt: Date.now() + 28000
+        }
+      });
+      ensureDaemonRunning();
+      const live = await syncHudToRunningPages(savedState);
+      sendJson(res, 200, { ok: true, ...live });
       return;
     }
 

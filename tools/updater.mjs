@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { PROJECT_ROOT, DAEMON_LOCK_FILE, ensureDaemonRunning } from "./platform.mjs";
+import { PROJECT_ROOT, DAEMON_LOCK_FILE, ensureDaemonRunning, saveUserState } from "./platform.mjs";
 
 const REPO_SLUG = "wangzhancheng9949-ship-it/antigravity-theme-studio";
 const ALLOWED_DOWNLOAD_PREFIX = `https://github.com/${REPO_SLUG}/releases/download/`;
@@ -56,7 +56,7 @@ export async function checkForUpdate() {
       (a) => typeof a.name === "string" && a.name.endsWith(".zip") && typeof a.browser_download_url === "string"
     );
 
-    return {
+    const result = {
       ok: true,
       currentVersion,
       latestVersion,
@@ -67,6 +67,18 @@ export async function checkForUpdate() {
       assetName: zipAsset ? zipAsset.name : null,
       assetUrl: zipAsset ? zipAsset.browser_download_url : null
     };
+    try {
+      saveUserState({
+        updateCache: {
+          checkedAt: Date.now(),
+          ok: true,
+          latestVersion,
+          releaseName: result.releaseName,
+          releaseUrl: result.releaseUrl
+        }
+      });
+    } catch {}
+    return result;
   } catch (err) {
     return { ok: false, currentVersion, error: err.message || "网络不可用" };
   }
@@ -76,7 +88,7 @@ function restartDaemonIfRunning() {
   try {
     if (fs.existsSync(DAEMON_LOCK_FILE)) {
       const pid = Number(fs.readFileSync(DAEMON_LOCK_FILE, "utf8").trim());
-      if (pid > 0) {
+      if (pid > 0 && pid !== process.pid) {
         try { process.kill(pid, "SIGTERM"); } catch {}
       }
       try { fs.unlinkSync(DAEMON_LOCK_FILE); } catch {}
@@ -122,7 +134,7 @@ function extractZipCrossPlatform(zipPath, destDir) {
   }
 }
 
-export async function performSelfUpdate() {
+export async function performSelfUpdate({ skipDaemonRestart = false } = {}) {
   const info = await checkForUpdate();
   if (!info.ok) {
     throw new Error(info.error || "无法连接 GitHub 检查更新");
@@ -133,7 +145,8 @@ export async function performSelfUpdate() {
 
   // 模式 1：若为 git 克隆用户，优先安全 fast-forward pull
   if (tryGitPull()) {
-    restartDaemonIfRunning();
+    try { saveUserState({ updateCache: null }); } catch {}
+    if (!skipDaemonRestart) restartDaemonIfRunning();
     return { updated: true, from: info.currentVersion, to: getLocalVersion(), method: "git-pull" };
   }
 
@@ -170,7 +183,8 @@ export async function performSelfUpdate() {
     }
   }
 
-  restartDaemonIfRunning();
+  try { saveUserState({ updateCache: null }); } catch {}
+  if (!skipDaemonRestart) restartDaemonIfRunning();
   return { updated: true, from: info.currentVersion, to: getLocalVersion(), method: "release-zip" };
 }
 

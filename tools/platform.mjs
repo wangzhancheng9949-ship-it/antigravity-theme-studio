@@ -31,6 +31,10 @@ export function loadUserState() {
     activeThemeId: null,
     enhanced: true,
     autoPersist: true,
+    showQuickButton: true,
+    autoCheckUpdate: true,
+    dismissedUpdateVersion: "",
+    updateCache: null,
     wallpaperId: "none",
     wallpaperOpacity: 0.14,
     wallpaperBlur: 0,
@@ -293,6 +297,21 @@ export function openExternalUrl(url) {
   } else {
     exec(`xdg-open "${url}"`);
   }
+}
+
+/**
+ * 后台拉起本地主题工坊服务并自动在默认浏览器中打开（若已在运行则直接唤起网页）
+ */
+export function launchStudioServer() {
+  const serverScript = path.join(__dirname, "studio-server.mjs");
+  const child = spawn(process.execPath, [serverScript], {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    windowsHide: true
+  });
+  child.unref();
+  return { pid: child.pid };
 }
 
 /**

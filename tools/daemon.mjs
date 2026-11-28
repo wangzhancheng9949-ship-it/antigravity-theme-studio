@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Antigravity Themes Background Persistence Daemon & Launcher (Cross-Platform)
+ * Antigravity Themes Background Persistence Daemon & In-App HUD Bridge (Cross-Platform)
  * 用法：
- *   node tools/daemon.mjs            仅运行后台主题守护进程
+ *   node tools/daemon.mjs            仅运行后台主题守护进程 + 客户端快捷入口与静默更新提醒
  *   node tools/daemon.mjs --launch   一键启动 Antigravity（若装了汉化则优先调起汉化）并在后台自动保持主题
- *   node tools/daemon.mjs --stop     停止正在运行的主题守护进程
+ *   node tools/daemon.mjs --stop     停止正在运行的主题守护进程并清理 HUD
  */
 
 import fs from "node:fs";
@@ -22,15 +22,27 @@ import {
   loadCustomThemes,
   loadCustomWallpaperDataUrl,
   findAntigravityExecutable,
-  findHansExecutable
+  findHansExecutable,
+  launchStudioServer
 } from "./platform.mjs";
 import {
   computeThemeSignature,
-  buildCheckSignatureExpression,
-  buildPageApplyExpression
+  computeHudSignature,
+  buildDaemonTickExpression,
+  buildPageApplyExpression,
+  buildHudMountExpression,
+  buildFullCleanupExpression
 } from "./skin-runtime.js";
+import {
+  getLocalVersion,
+  compareSemver,
+  checkForUpdate,
+  performSelfUpdate
+} from "./updater.mjs";
 
 const THEMES_PATH = path.join(PROJECT_ROOT, "themes", "themes.json");
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 每 6 小时静默检查一次
+const UPDATE_RETRY_BACKOFF_MS = 30 * 60 * 1000;      // 离线/失败时 30 分钟后再试
 
 function loadThemes() {
   const builtin = JSON.parse(fs.readFileSync(THEMES_PATH, "utf8")).themes;
@@ -45,7 +57,14 @@ async function discoverPages() {
       });
       if (!res.ok) continue;
       const list = await res.json();
-      const pages = list.filter((p) => p.type === "page" && p.webSocketDebuggerUrl);
+      const pages = list.filter(
+        (p) =>
+          p.type === "page" &&
+          p.webSocketDebuggerUrl &&
+          p.url &&
+          p.url !== "about:blank" &&
+          !p.url.startsWith("devtools://")
+      );
       if (pages.length > 0) return { connected: true, port, pages };
     } catch {}
   }
@@ -94,7 +113,6 @@ async function launchClientIfNeeded() {
   const existing = await discoverPages();
   if (existing.connected) return;
 
-  // 若本机安装了 Antigravity-Hans 汉化工具，优先通过它启动（汉化 + 调试端口一次就位）
   const hansExe = findHansExecutable();
   if (hansExe) {
     const args = process.platform === "win32" ? ["--app", "--nogui"] : ["--app"];
@@ -110,7 +128,6 @@ async function launchClientIfNeeded() {
     return;
   }
 
-  // 未安装汉化工具（如纯英文/国际版用户），直接带调试端口启动原版 Antigravity
   const agyExe = findAntigravityExecutable();
   if (agyExe) {
     const env = { ...process.env };
@@ -137,10 +154,54 @@ function stopExistingDaemon() {
   return true;
 }
 
+function resolveUpdateNoticeForHud(state, localVersion) {
+  // 1. 若用户刚在主题工坊点击了「在客户端预览提醒效果」，优先展示 30 秒演示胶囊
+  if (state.demoNotice && state.demoNotice.expiresAt > Date.now()) {
+    return {
+      currentVersion: localVersion,
+      latestVersion: state.demoNotice.latestVersion || "0.9.0",
+      isDemo: true,
+      nonce: state.demoNotice.nonce || ""
+    };
+  }
+  // 2. 真实 GitHub Release 新版本提醒
+  if (state.autoCheckUpdate === false) return null;
+  const cache = state.updateCache;
+  if (!cache || !cache.latestVersion) return null;
+  if (compareSemver(cache.latestVersion, localVersion) <= 0) return null;
+  if (state.dismissedUpdateVersion === cache.latestVersion) return null;
+  return {
+    currentVersion: localVersion,
+    latestVersion: cache.latestVersion,
+    releaseName: cache.releaseName || `v${cache.latestVersion}`,
+    isDemo: false
+  };
+}
+
+function spawnReplacementDaemon() {
+  const daemonScript = path.join(PROJECT_ROOT, "tools", "daemon.mjs");
+  const child = spawn(process.execPath, [daemonScript], {
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    windowsHide: true
+  });
+  child.unref();
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--stop")) {
     stopExistingDaemon();
+    if (args.includes("--clean")) {
+      const cdp = await discoverPages();
+      if (cdp.connected) {
+        const cleanExpr = buildFullCleanupExpression();
+        for (const p of cdp.pages) {
+          try { await evalInPage(p.webSocketDebuggerUrl, cleanExpr); } catch {}
+        }
+      }
+    }
     console.log("Stopped Antigravity Themes daemon.");
     process.exit(0);
   }
@@ -175,13 +236,22 @@ async function main() {
 
   let disconnectedTicks = 0;
   let everConnected = false;
+  let firstConnectedAt = 0;
+  let updateCheckInFlight = false;
+  let lastFailedCheckAt = 0;
+  let lastOpenStudioAt = 0;
+  let selfUpdateInFlight = false;
+  let activeFlashToast = null;
 
-  // 每 2.2 秒轻量巡检：若窗口尚未打上当前主题签名，自动无感挂载
   while (true) {
     try {
       const state = loadUserState();
+      const localVersion = getLocalVersion();
       const targetThemeId = resolveEffectiveThemeId(state);
-      if (!state.autoPersist || !targetThemeId) {
+      const wantTheme = Boolean(state.autoPersist && targetThemeId);
+      const wantHud = state.showQuickButton !== false || state.autoCheckUpdate !== false || Boolean(state.demoNotice);
+
+      if (!wantTheme && !wantHud) {
         await new Promise((r) => setTimeout(r, 3000));
         continue;
       }
@@ -189,42 +259,140 @@ async function main() {
       const cdp = await discoverPages();
       if (!cdp.connected) {
         disconnectedTicks++;
-        if ((everConnected && disconnectedTicks > 9) || (!everConnected && disconnectedTicks > 15)) {
+        if ((everConnected && disconnectedTicks > 12) || (!everConnected && disconnectedTicks > 20)) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 2200));
+        await new Promise((r) => setTimeout(r, 1800));
         continue;
       }
 
-      everConnected = true;
+      if (!everConnected) {
+        everConnected = true;
+        firstConnectedAt = Date.now();
+      }
       disconnectedTicks = 0;
 
-      const themes = loadThemes();
-      const theme = themes.find((t) => t.id === targetThemeId);
-      if (theme) {
-        const customWp = state.wallpaperId === "custom" ? loadCustomWallpaperDataUrl() : "";
-        const sig = computeThemeSignature({
-          theme,
-          enhanced: state.enhanced,
-          wallpaperId: state.wallpaperId,
-          wallpaperOpacity: state.wallpaperOpacity,
-          wallpaperBlur: state.wallpaperBlur,
-          customWallpaperLen: customWp.length
-        });
-        const checkExpr = buildCheckSignatureExpression(sig);
-        let applyExpr = null;
+      // 后台静默低频检查 GitHub 新版本（连接稳定 5 秒后首次触发，之后每 6 小时检查一次）
+      if (
+        state.autoCheckUpdate !== false &&
+        !updateCheckInFlight &&
+        Date.now() - firstConnectedAt >= 5000
+      ) {
+        const lastOkAt = state.updateCache?.checkedAt || 0;
+        const dueForOk = Date.now() - lastOkAt >= UPDATE_CHECK_INTERVAL_MS;
+        const dueAfterFail = Date.now() - lastFailedCheckAt >= UPDATE_RETRY_BACKOFF_MS;
+        if (dueForOk && dueAfterFail) {
+          updateCheckInFlight = true;
+          checkForUpdate()
+            .then((res) => {
+              if (!res.ok) lastFailedCheckAt = Date.now();
+            })
+            .catch(() => {
+              lastFailedCheckAt = Date.now();
+            })
+            .finally(() => {
+              updateCheckInFlight = false;
+            });
+        }
+      }
 
-        for (const page of cdp.pages) {
-          try {
-            // 跳过空白过渡页或 about:blank
-            if (!page.url || page.url === "about:blank") continue;
-            const alreadyApplied = await evalInPage(page.webSocketDebuggerUrl, checkExpr);
-            if (alreadyApplied === "YIELDED") {
-              // 用户刚刚在 Antigravity 原生「设置 → 外观」中主动切换了官方主题，自动解除工坊接管并持久化
+      // 清理过期的临时 Toast
+      if (activeFlashToast && activeFlashToast.expiresAt < Date.now()) {
+        activeFlashToast = null;
+      }
+
+      let theme = null;
+      let expectedThemeSig = "";
+      let customWp = "";
+      if (wantTheme) {
+        const themes = loadThemes();
+        theme = themes.find((t) => t.id === targetThemeId) || null;
+        if (theme) {
+          customWp = state.wallpaperId === "custom" ? loadCustomWallpaperDataUrl() : "";
+          expectedThemeSig = computeThemeSignature({
+            theme,
+            enhanced: state.enhanced,
+            wallpaperId: state.wallpaperId,
+            wallpaperOpacity: state.wallpaperOpacity,
+            wallpaperBlur: state.wallpaperBlur,
+            customWallpaperLen: customWp.length
+          });
+        }
+      }
+
+      const updateNotice = resolveUpdateNoticeForHud(state, localVersion);
+      const hudOptions = {
+        localVersion,
+        showQuickButton: state.showQuickButton !== false,
+        updateNotice,
+        flashToast: activeFlashToast
+      };
+      const expectedHudSig = computeHudSignature(hudOptions);
+      const tickExpr = buildDaemonTickExpression({
+        expectedThemeSig,
+        expectTheme: Boolean(theme),
+        expectedHudSig
+      });
+
+      let applyExpr = null;
+      let hudMountExpr = null;
+
+      for (const page of cdp.pages) {
+        try {
+          const tick = await evalInPage(page.webSocketDebuggerUrl, tickExpr);
+          if (!tick || tick.notReady) continue;
+
+          // 1. 响应用户在客户端内点击「🎨 换肤」「⚡ 立即升级」「忽略此版」
+          if (tick.action && tick.action.type) {
+            const act = tick.action;
+            if (act.type === "open-studio" && Date.now() - lastOpenStudioAt > 1500) {
+              lastOpenStudioAt = Date.now();
+              launchStudioServer();
+            } else if (act.type === "dismiss-update" && act.version) {
+              saveUserState({ dismissedUpdateVersion: String(act.version) });
+              continue;
+            } else if (act.type === "self-update" && !selfUpdateInFlight) {
+              selfUpdateInFlight = true;
+              performSelfUpdate({ skipDaemonRestart: true })
+                .then(async (upRes) => {
+                  if (upRes.updated) {
+                    const doneHudExpr = buildHudMountExpression({
+                      localVersion: upRes.to,
+                      showQuickButton: state.showQuickButton !== false,
+                      updateNotice: null,
+                      flashToast: {
+                        id: String(Date.now()),
+                        text: `✅ 已升级至 v${upRes.to}！点击左下角「🎨 换肤」体验新皮肤`
+                      }
+                    });
+                    const freshCdp = await discoverPages();
+                    for (const fp of freshCdp.pages) {
+                      try { await evalInPage(fp.webSocketDebuggerUrl, doneHudExpr); } catch {}
+                    }
+                    cleanup();
+                    spawnReplacementDaemon();
+                    process.exit(0);
+                  }
+                  selfUpdateInFlight = false;
+                })
+                .catch((err) => {
+                  activeFlashToast = {
+                    id: String(Date.now()),
+                    text: `⚠️ 自动升级失败（${err.message || "网络异常"}），请打开工坊重试`,
+                    expiresAt: Date.now() + 6500
+                  };
+                  selfUpdateInFlight = false;
+                });
+            }
+          }
+
+          // 2. 处理主题样式注入或官方主题礼让
+          if (theme) {
+            if (tick.themeState === "YIELDED") {
               saveUserState({ activeThemeId: null, scheduleEnabled: false });
               break;
             }
-            if (!alreadyApplied) {
+            if (tick.themeState === "NEEDS_APPLY") {
               if (!applyExpr) {
                 applyExpr = buildPageApplyExpression({
                   theme,
@@ -237,12 +405,20 @@ async function main() {
               }
               await evalInPage(page.webSocketDebuggerUrl, applyExpr);
             }
-          } catch {}
-        }
+          }
+
+          // 3. 挂载或同步客户端内 HUD（左下角快捷换肤按钮 + 右下角新版升级胶囊）
+          if (!tick.hudOk) {
+            if (!hudMountExpr) {
+              hudMountExpr = buildHudMountExpression(hudOptions);
+            }
+            await evalInPage(page.webSocketDebuggerUrl, hudMountExpr);
+          }
+        } catch {}
       }
     } catch {}
 
-    await new Promise((r) => setTimeout(r, 2200));
+    await new Promise((r) => setTimeout(r, 1500));
   }
 
   cleanup();
