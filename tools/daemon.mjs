@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Antigravity Themes Background Persistence Daemon & In-App HUD Bridge (Cross-Platform)
- * 用法：
- *   node tools/daemon.mjs            仅运行后台主题守护进程 + 客户端快捷入口与静默更新提醒
- *   node tools/daemon.mjs --launch   一键启动 Antigravity（若装了汉化则优先调起汉化）并在后台自动保持主题
- *   node tools/daemon.mjs --stop     停止正在运行的主题守护进程并清理 HUD
+ * Antigravity Themes Persistent CDP Daemon & Instant HUD Bridge (Cross-Platform)
+ * 架构特性：
+ *   - 持久 WebSocket CDP 会话池（零轮询建连开销）
+ *   - Runtime.addBinding("__agyStudioAction") 实现客户端按钮毫秒级事件直达（<2ms）
+ *   - Page.addScriptToEvaluateOnNewDocument 实现页面重载首帧直涂防闪白
+ *   - fs.watch 监听 ~/.antigravity-themes 状态变更即时同步，闲置时零 CDP 消息往返
  */
 
 import fs from "node:fs";
@@ -12,6 +13,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import {
   PROJECT_ROOT,
+  USER_STATE_DIR,
   DAEMON_LOCK_FILE,
   CANDIDATE_CDP_PORTS,
   FALLBACK_LAUNCH_PORT,
@@ -30,6 +32,8 @@ import {
   computeHudSignature,
   buildDaemonTickExpression,
   buildPageApplyExpression,
+  buildPageResetExpression,
+  buildPreloadBootstrapExpression,
   buildHudMountExpression,
   buildFullCleanupExpression
 } from "./skin-runtime.js";
@@ -41,12 +45,25 @@ import {
 } from "./updater.mjs";
 
 const THEMES_PATH = path.join(PROJECT_ROOT, "themes", "themes.json");
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 每 6 小时静默检查一次
-const UPDATE_RETRY_BACKOFF_MS = 30 * 60 * 1000;      // 离线/失败时 30 分钟后再试
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_RETRY_BACKOFF_MS = 30 * 60 * 1000;
+const HEALTH_TICK_MS = 5000;
 
 function loadThemes() {
   const builtin = JSON.parse(fs.readFileSync(THEMES_PATH, "utf8")).themes;
   return [...loadCustomThemes(), ...builtin];
+}
+
+function toQuickThemesSummary(themes) {
+  return themes.map((t) => ({
+    id: t.id,
+    name: t.name,
+    zhName: t.zhName,
+    mode: t.mode,
+    bg: t.native.background,
+    card: t.enhanced?.cardBg || t.native.background,
+    accent: t.native.accent
+  }));
 }
 
 async function discoverPages() {
@@ -71,14 +88,177 @@ async function discoverPages() {
   return { connected: false, port: null, pages: [] };
 }
 
-function evalInPage(wsUrl, expression) {
-  return new Promise((resolve, reject) => {
+class CdpPageSession {
+  constructor(target, { onAction, onNavigate, onClose }) {
+    this.id = target.id || target.webSocketDebuggerUrl;
+    this.wsUrl = target.webSocketDebuggerUrl;
+    this.ws = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.closed = false;
+    this.preloadScriptId = null;
+    this.preloadKey = "";
+    this.appliedThemeSig = "";
+    this.appliedHudSig = "";
+    this.onAction = onAction;
+    this.onNavigate = onNavigate;
+    this.onClose = onClose;
+  }
+
+  connect() {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.close();
+          reject(new Error("CDP connect timeout"));
+        }
+      }, 3500);
+
+      ws.addEventListener("open", async () => {
+        clearTimeout(timer);
+        try {
+          await this.send("Runtime.enable");
+          await this.send("Page.enable");
+          await this.send("Runtime.addBinding", { name: "__agyStudioAction" });
+          if (!settled) {
+            settled = true;
+            resolve(this);
+          }
+        } catch (err) {
+          this.close();
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        }
+      });
+
+      ws.addEventListener("message", (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.id && this.pending.has(msg.id)) {
+          const item = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          clearTimeout(item.timer);
+          if (msg.error) item.reject(new Error(msg.error.message || "CDP error"));
+          else item.resolve(msg.result);
+          return;
+        }
+        if (msg.method === "Runtime.bindingCalled" && msg.params?.name === "__agyStudioAction") {
+          try {
+            const parsed = JSON.parse(msg.params.payload);
+            if (parsed && parsed.type && this.onAction) {
+              this.onAction(parsed, this);
+            }
+          } catch {}
+          return;
+        }
+        if (msg.method === "Page.frameNavigated" && !msg.params?.frame?.parentId) {
+          this.appliedThemeSig = "";
+          this.appliedHudSig = "";
+          if (this.onNavigate) this.onNavigate(this);
+        }
+      });
+
+      const handleDisconnect = () => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(new Error("CDP socket closed before open"));
+        }
+        if (!this.closed) {
+          this.closed = true;
+          for (const [, item] of this.pending) {
+            clearTimeout(item.timer);
+            item.reject(new Error("CDP socket closed"));
+          }
+          this.pending.clear();
+          if (this.onClose) this.onClose(this);
+        }
+      };
+
+      ws.addEventListener("close", handleDisconnect);
+      ws.addEventListener("error", handleDisconnect);
+    });
+  }
+
+  send(method, params = {}, timeoutMs = 4000) {
+    if (this.closed || !this.ws) {
+      return Promise.reject(new Error("Session closed"));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout on ${method}`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  async evaluate(expression) {
+    const res = await this.send("Runtime.evaluate", { expression, returnByValue: true });
+    if (res?.exceptionDetails) {
+      console.error(
+        "[Antigravity Themes] Eval exception:",
+        res.exceptionDetails.text,
+        res.exceptionDetails.exception?.description || ""
+      );
+    }
+    return res?.result?.value;
+  }
+
+  async syncPreloadScript(preloadKey, source) {
+    if (this.preloadKey === preloadKey) return;
+    if (this.preloadScriptId) {
+      try {
+        await this.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.preloadScriptId });
+      } catch {}
+      this.preloadScriptId = null;
+    }
+    if (source) {
+      try {
+        const res = await this.send("Page.addScriptToEvaluateOnNewDocument", { source });
+        this.preloadScriptId = res?.identifier || null;
+      } catch {}
+    }
+    this.preloadKey = preloadKey;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [, item] of this.pending) {
+      clearTimeout(item.timer);
+      item.reject(new Error("Closed"));
+    }
+    this.pending.clear();
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+async function evalOneShot(wsUrl, expression) {
+  return new Promise((resolve) => {
     const ws = new WebSocket(wsUrl);
     const timer = setTimeout(() => {
       try { ws.close(); } catch {}
-      reject(new Error("CDP timeout"));
-    }, 3000);
-
+      resolve(null);
+    }, 2200);
     ws.addEventListener("open", () => {
       ws.send(JSON.stringify({
         id: 1,
@@ -86,7 +266,6 @@ function evalInPage(wsUrl, expression) {
         params: { expression, returnByValue: true }
       }));
     });
-
     ws.addEventListener("message", (ev) => {
       try {
         const msg = JSON.parse(String(ev.data));
@@ -95,16 +274,15 @@ function evalInPage(wsUrl, expression) {
           ws.close();
           resolve(msg.result?.result?.value);
         }
-      } catch (e) {
+      } catch {
         clearTimeout(timer);
         ws.close();
-        reject(e);
+        resolve(null);
       }
     });
-
-    ws.addEventListener("error", (err) => {
+    ws.addEventListener("error", () => {
       clearTimeout(timer);
-      reject(err);
+      resolve(null);
     });
   });
 }
@@ -130,9 +308,11 @@ async function launchClientIfNeeded() {
 
   const agyExe = findAntigravityExecutable();
   if (agyExe) {
+    const state = loadUserState();
+    const launchArgs = state.allowFallbackPort !== false ? [`--remote-debugging-port=${FALLBACK_LAUNCH_PORT}`] : [];
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(agyExe, [`--remote-debugging-port=${FALLBACK_LAUNCH_PORT}`], {
+    const child = spawn(agyExe, launchArgs, {
       detached: true,
       stdio: "ignore",
       env,
@@ -155,7 +335,6 @@ function stopExistingDaemon() {
 }
 
 function resolveUpdateNoticeForHud(state, localVersion) {
-  // 1. 若用户刚在主题工坊点击了「在客户端预览提醒效果」，优先展示 30 秒演示胶囊
   if (state.demoNotice && state.demoNotice.expiresAt > Date.now()) {
     return {
       currentVersion: localVersion,
@@ -164,7 +343,6 @@ function resolveUpdateNoticeForHud(state, localVersion) {
       nonce: state.demoNotice.nonce || ""
     };
   }
-  // 2. 真实 GitHub Release 新版本提醒
   if (state.autoCheckUpdate === false) return null;
   const cache = state.updateCache;
   if (!cache || !cache.latestVersion) return null;
@@ -198,7 +376,7 @@ async function main() {
       if (cdp.connected) {
         const cleanExpr = buildFullCleanupExpression();
         for (const p of cdp.pages) {
-          try { await evalInPage(p.webSocketDebuggerUrl, cleanExpr); } catch {}
+          await evalOneShot(p.webSocketDebuggerUrl, cleanExpr);
         }
       }
     }
@@ -212,7 +390,6 @@ async function main() {
     await launchClientIfNeeded();
   }
 
-  // 单实例锁：若已有其他守护在跑，本进程完成启动任务后直接退出
   if (fs.existsSync(DAEMON_LOCK_FILE)) {
     try {
       const pid = Number(fs.readFileSync(DAEMON_LOCK_FILE, "utf8").trim());
@@ -224,7 +401,16 @@ async function main() {
   }
 
   fs.writeFileSync(DAEMON_LOCK_FILE, String(process.pid), "utf8");
+
+  const sessions = new Map();
+  let stateWatcher = null;
+
   const cleanup = () => {
+    try { stateWatcher?.close(); } catch {}
+    for (const [, sess] of sessions) {
+      sess.close();
+    }
+    sessions.clear();
     try {
       const cur = Number(fs.readFileSync(DAEMON_LOCK_FILE, "utf8").trim());
       if (cur === process.pid) fs.unlinkSync(DAEMON_LOCK_FILE);
@@ -242,8 +428,100 @@ async function main() {
   let lastOpenStudioAt = 0;
   let selfUpdateInFlight = false;
   let activeFlashToast = null;
+  let wakeResolver = null;
+  let syncRequested = false;
+
+  const wakeDaemon = () => {
+    syncRequested = true;
+    if (wakeResolver) {
+      const r = wakeResolver;
+      wakeResolver = null;
+      r();
+    }
+  };
+
+  try {
+    let debounceTimer = null;
+    stateWatcher = fs.watch(USER_STATE_DIR, () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(wakeDaemon, 120);
+    });
+  } catch {}
+
+  const handleClientAction = (act) => {
+    if (!act || !act.type) return;
+    console.log(`[Antigravity Themes] Client action: ${act.type}${act.themeId ? " -> " + act.themeId : ""}`);
+    if (act.type === "open-studio" && Date.now() - lastOpenStudioAt > 1200) {
+      lastOpenStudioAt = Date.now();
+      launchStudioServer();
+      return;
+    }
+    if (act.type === "quick-apply" && act.themeId) {
+      saveUserState({ activeThemeId: String(act.themeId), scheduleEnabled: false, autoPersist: true });
+      wakeDaemon();
+      return;
+    }
+    if (act.type === "quick-wallpaper" && act.wallpaperId) {
+      saveUserState({ wallpaperId: String(act.wallpaperId), autoPersist: true });
+      wakeDaemon();
+      return;
+    }
+    if (act.type === "quick-reset") {
+      saveUserState({ activeThemeId: null, scheduleEnabled: false });
+      wakeDaemon();
+      return;
+    }
+    if (act.type === "yield-native") {
+      saveUserState({ activeThemeId: null, scheduleEnabled: false });
+      for (const [, s] of sessions) {
+        s.appliedThemeSig = "";
+      }
+      wakeDaemon();
+      return;
+    }
+    if (act.type === "dismiss-update" && act.version) {
+      saveUserState({ dismissedUpdateVersion: String(act.version) });
+      wakeDaemon();
+      return;
+    }
+    if (act.type === "self-update" && !selfUpdateInFlight) {
+      selfUpdateInFlight = true;
+      const stateSnap = loadUserState();
+      performSelfUpdate({ skipDaemonRestart: true })
+        .then(async (upRes) => {
+          if (upRes.updated) {
+            const doneHudExpr = buildHudMountExpression({
+              localVersion: upRes.to,
+              showQuickButton: stateSnap.showQuickButton !== false,
+              updateNotice: null,
+              flashToast: {
+                id: String(Date.now()),
+                text: `✅ 已升级至 v${upRes.to}！点击左下角「🎨 换肤」体验新皮肤`
+              }
+            });
+            for (const [, s] of sessions) {
+              try { await s.evaluate(doneHudExpr); } catch {}
+            }
+            cleanup();
+            spawnReplacementDaemon();
+            process.exit(0);
+          }
+          selfUpdateInFlight = false;
+        })
+        .catch((err) => {
+          activeFlashToast = {
+            id: String(Date.now()),
+            text: `⚠️ 自动升级失败（${err.message || "网络异常"}），请打开工坊重试`,
+            expiresAt: Date.now() + 6500
+          };
+          selfUpdateInFlight = false;
+          wakeDaemon();
+        });
+    }
+  };
 
   while (true) {
+    syncRequested = false;
     try {
       const state = loadUserState();
       const localVersion = getLocalVersion();
@@ -252,28 +530,71 @@ async function main() {
       const wantHud = state.showQuickButton !== false || state.autoCheckUpdate !== false || Boolean(state.demoNotice);
 
       if (!wantTheme && !wantHud) {
-        await new Promise((r) => setTimeout(r, 3000));
+        if (sessions.size > 0) {
+          const cleanExpr = buildFullCleanupExpression();
+          for (const [, sess] of sessions) {
+            if (sess.closed) continue;
+            try {
+              await sess.syncPreloadScript("", null);
+              await sess.evaluate(cleanExpr);
+              sess.appliedThemeSig = "";
+              sess.appliedHudSig = "";
+            } catch {}
+          }
+        }
+        await new Promise((r) => {
+          wakeResolver = r;
+          setTimeout(r, HEALTH_TICK_MS);
+        });
         continue;
       }
 
       const cdp = await discoverPages();
       if (!cdp.connected) {
+        for (const [, s] of sessions) s.close();
+        sessions.clear();
         disconnectedTicks++;
-        if ((everConnected && disconnectedTicks > 12) || (!everConnected && disconnectedTicks > 20)) {
+        if ((everConnected && disconnectedTicks > 5) || (!everConnected && disconnectedTicks > 10)) {
+          console.log("[Antigravity Themes] No active Antigravity CDP port detected; daemon exiting cleanly.");
           break;
         }
-        await new Promise((r) => setTimeout(r, 1800));
+        await new Promise((r) => setTimeout(r, 2500));
         continue;
       }
 
       if (!everConnected) {
         everConnected = true;
         firstConnectedAt = Date.now();
-        console.log(`[Antigravity Themes] Connected to Antigravity on port ${cdp.port} (${cdp.pages.length} page(s))`);
+        console.log(`[Antigravity Themes] Persistent CDP daemon attached on port ${cdp.port} (${cdp.pages.length} page(s))`);
       }
       disconnectedTicks = 0;
 
-      // 后台静默低频检查 GitHub 新版本（连接稳定 5 秒后首次触发，之后每 6 小时检查一次）
+      // 清理已关闭页面的会话
+      const liveIds = new Set(cdp.pages.map((p) => p.id || p.webSocketDebuggerUrl));
+      for (const [id, sess] of sessions) {
+        if (!liveIds.has(id) || sess.closed) {
+          sess.close();
+          sessions.delete(id);
+        }
+      }
+
+      // 为新打开的窗口建立持久 WebSocket 会话
+      for (const page of cdp.pages) {
+        const key = page.id || page.webSocketDebuggerUrl;
+        if (!sessions.has(key)) {
+          try {
+            const sess = new CdpPageSession(page, {
+              onAction: (act) => handleClientAction(act),
+              onNavigate: () => setTimeout(wakeDaemon, 180),
+              onClose: (closedSess) => sessions.delete(closedSess.id)
+            });
+            await sess.connect();
+            sessions.set(key, sess);
+          } catch {}
+        }
+      }
+
+      // 后台静默低频检查 GitHub 新版本（每 6 小时一次）
       if (
         state.autoCheckUpdate !== false &&
         !updateCheckInFlight &&
@@ -287,6 +608,7 @@ async function main() {
           checkForUpdate()
             .then((res) => {
               if (!res.ok) lastFailedCheckAt = Date.now();
+              else wakeDaemon();
             })
             .catch(() => {
               lastFailedCheckAt = Date.now();
@@ -297,25 +619,30 @@ async function main() {
         }
       }
 
-      // 清理过期的临时 Toast
       if (activeFlashToast && activeFlashToast.expiresAt < Date.now()) {
         activeFlashToast = null;
       }
 
+      const allThemes = loadThemes();
       let theme = null;
       let expectedThemeSig = "";
       let customWp = "";
+      let themeOptions = null;
+
       if (wantTheme) {
-        const themes = loadThemes();
-        theme = themes.find((t) => t.id === targetThemeId) || null;
+        theme = allThemes.find((t) => t.id === targetThemeId) || null;
         if (theme) {
           customWp = state.wallpaperId === "custom" ? loadCustomWallpaperDataUrl() : "";
-          expectedThemeSig = computeThemeSignature({
+          themeOptions = {
             theme,
             enhanced: state.enhanced,
             wallpaperId: state.wallpaperId,
             wallpaperOpacity: state.wallpaperOpacity,
             wallpaperBlur: state.wallpaperBlur,
+            customWallpaperDataUrl: customWp
+          };
+          expectedThemeSig = computeThemeSignature({
+            ...themeOptions,
             customWallpaperLen: customWp.length
           });
         }
@@ -325,101 +652,105 @@ async function main() {
       const hudOptions = {
         localVersion,
         showQuickButton: state.showQuickButton !== false,
+        activeThemeId: theme ? theme.id : "",
+        wallpaperId: state.wallpaperId || "none",
+        quickThemes: toQuickThemesSummary(allThemes),
         updateNotice,
         flashToast: activeFlashToast
       };
       const expectedHudSig = computeHudSignature(hudOptions);
-      const tickExpr = buildDaemonTickExpression({
-        expectedThemeSig,
-        expectTheme: Boolean(theme),
-        expectedHudSig
-      });
+      const preloadKey = `${expectedThemeSig}||${expectedHudSig}`;
 
       let applyExpr = null;
+      let resetExpr = null;
       let hudMountExpr = null;
+      let preloadSource = null;
+      let needFastRetry = false;
 
-      for (const page of cdp.pages) {
+      for (const [, sess] of sessions) {
+        if (sess.closed) continue;
         try {
-          const tick = await evalInPage(page.webSocketDebuggerUrl, tickExpr);
-          if (!tick || tick.notReady) continue;
-
-          // 1. 响应用户在客户端内点击「🎨 换肤」「⚡ 立即升级」「忽略此版」
-          if (tick.action && tick.action.type) {
-            const act = tick.action;
-            if (act.type === "open-studio" && Date.now() - lastOpenStudioAt > 1500) {
-              lastOpenStudioAt = Date.now();
-              launchStudioServer();
-            } else if (act.type === "dismiss-update" && act.version) {
-              saveUserState({ dismissedUpdateVersion: String(act.version) });
-              continue;
-            } else if (act.type === "self-update" && !selfUpdateInFlight) {
-              selfUpdateInFlight = true;
-              performSelfUpdate({ skipDaemonRestart: true })
-                .then(async (upRes) => {
-                  if (upRes.updated) {
-                    const doneHudExpr = buildHudMountExpression({
-                      localVersion: upRes.to,
-                      showQuickButton: state.showQuickButton !== false,
-                      updateNotice: null,
-                      flashToast: {
-                        id: String(Date.now()),
-                        text: `✅ 已升级至 v${upRes.to}！点击左下角「🎨 换肤」体验新皮肤`
-                      }
-                    });
-                    const freshCdp = await discoverPages();
-                    for (const fp of freshCdp.pages) {
-                      try { await evalInPage(fp.webSocketDebuggerUrl, doneHudExpr); } catch {}
-                    }
-                    cleanup();
-                    spawnReplacementDaemon();
-                    process.exit(0);
-                  }
-                  selfUpdateInFlight = false;
-                })
-                .catch((err) => {
-                  activeFlashToast = {
-                    id: String(Date.now()),
-                    text: `⚠️ 自动升级失败（${err.message || "网络异常"}），请打开工坊重试`,
-                    expiresAt: Date.now() + 6500
-                  };
-                  selfUpdateInFlight = false;
-                });
+          if (sess.preloadKey !== preloadKey) {
+            if (preloadSource === null) {
+              preloadSource = (themeOptions || wantHud)
+                ? buildPreloadBootstrapExpression({ themeOptions, hudOptions })
+                : "";
             }
+            await sess.syncPreloadScript(preloadKey, preloadSource);
           }
 
-          // 2. 处理主题样式注入或官方主题礼让
+          if (!theme && sess.appliedThemeSig) {
+            if (!resetExpr) resetExpr = buildPageResetExpression();
+            await sess.evaluate(resetExpr);
+            sess.appliedThemeSig = "";
+          }
+
+          const needThemeCheck = Boolean(theme) && sess.appliedThemeSig !== expectedThemeSig;
+          const needHudCheck = sess.appliedHudSig !== expectedHudSig;
+          if (!needThemeCheck && !needHudCheck) {
+            continue;
+          }
+
+          const tick = await sess.evaluate(
+            buildDaemonTickExpression({
+              expectedThemeSig,
+              expectTheme: Boolean(theme),
+              expectedHudSig
+            })
+          );
+          if (!tick || tick.notReady) {
+            needFastRetry = true;
+            continue;
+          }
+
+          if (tick.action) {
+            handleClientAction(tick.action);
+          }
+
           if (theme) {
             if (tick.themeState === "YIELDED") {
-              saveUserState({ activeThemeId: null, scheduleEnabled: false });
+              handleClientAction({ type: "yield-native" });
               break;
             }
             if (tick.themeState === "NEEDS_APPLY") {
-              if (!applyExpr) {
-                applyExpr = buildPageApplyExpression({
-                  theme,
-                  enhanced: state.enhanced,
-                  wallpaperId: state.wallpaperId,
-                  wallpaperOpacity: state.wallpaperOpacity,
-                  wallpaperBlur: state.wallpaperBlur,
-                  customWallpaperDataUrl: customWp
-                });
-              }
-              await evalInPage(page.webSocketDebuggerUrl, applyExpr);
+              if (!applyExpr) applyExpr = buildPageApplyExpression(themeOptions);
+              const res = await sess.evaluate(applyExpr);
+              if (res?.ok) sess.appliedThemeSig = expectedThemeSig;
+              else if (res?.notReady) needFastRetry = true;
+            } else if (tick.themeState === "OK") {
+              sess.appliedThemeSig = expectedThemeSig;
             }
+          } else {
+            sess.appliedThemeSig = "";
           }
 
-          // 3. 挂载或同步客户端内 HUD（左下角快捷换肤按钮 + 右下角新版升级胶囊）
           if (!tick.hudOk) {
-            if (!hudMountExpr) {
-              hudMountExpr = buildHudMountExpression(hudOptions);
+            if (!hudMountExpr) hudMountExpr = buildHudMountExpression(hudOptions);
+            const res = await sess.evaluate(hudMountExpr);
+            if (res?.ok) {
+              sess.appliedHudSig = expectedHudSig;
+              console.log(`[Antigravity Themes] Mounted quick-switch HUD (${hudOptions.quickThemes.length} themes)`);
             }
-            await evalInPage(page.webSocketDebuggerUrl, hudMountExpr);
+          } else {
+            sess.appliedHudSig = expectedHudSig;
           }
         } catch {}
       }
+
+      if (needFastRetry) {
+        setTimeout(wakeDaemon, 350);
+      }
     } catch {}
 
-    await new Promise((r) => setTimeout(r, 1500));
+    if (!syncRequested) {
+      await new Promise((r) => {
+        wakeResolver = r;
+        setTimeout(() => {
+          if (wakeResolver === r) wakeResolver = null;
+          r();
+        }, HEALTH_TICK_MS);
+      });
+    }
   }
 
   cleanup();

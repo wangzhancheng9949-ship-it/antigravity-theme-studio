@@ -10,6 +10,15 @@
   <img src="./assets/hero-showcase.svg" alt="Antigravity Theme Studio Showcase" width="100%" />
 </p>
 
+<p align="center">
+  <img src="./assets/quick-switch-demo.svg" alt="Quick Switch & Live Theme Morph Demo" width="100%" />
+</p>
+
+> [!IMPORTANT]
+> **How Live Skinning Attaches (Read First)**: To stay 100% non-intrusive (never patching `app.asar` or breaking OS signatures), live theming and the bottom-left `🎨 Themes` button attach via Antigravity's local loopback debug port (`127.0.0.1`):
+> - Works automatically when launched via the generated **`Antigravity Themed`** desktop launcher (or `Antigravity-Hans`);
+> - Launching from the plain stock icon does not expose a debug port—when detected, the Studio displays a clear banner with a **1-click `🚀 Launch Themed Client`** button (or you can copy the 4 manual fallback hex values from Panel 4).
+
 ## Studio Screenshots
 
 <p align="center">
@@ -40,6 +49,9 @@ A cross-platform (**Windows · macOS · Linux**) visual theme studio, native CSS
 - **Persistent Across Restarts**: Lightweight background daemon and one-click launcher generator for Windows (`.lnk`), macOS (`.app`), and Linux (`.desktop`).
 - **Zero Dependencies**: Works out of the box using either system Node.js (`>=20`) or Antigravity's built-in runtime (`ELECTRON_RUN_AS_NODE=1`).
 - **Clean IP & MIT Licensed**: Ships with **24 curated palettes** (14 dark + 10 light, all WCAG AA/AAA verified—including Studio Originals plus Catppuccin, Tokyo Night, Dracula, Gruvbox, Ayu, Nord, Solarized, Rosé Pine, and Kanagawa) and 5 procedural SVG patterns plus local-only custom wallpaper support.
+- **Persistent Zero-Lag CDP & Preload (`v0.6`)**: Uses persistent WebSocket CDP sessions (`Runtime.addBinding` <2ms action bridge + `Page.addScriptToEvaluateOnNewDocument` zero-flash reload) and cached DOM observers for near-zero idle CPU.
+- **1-Click VS Code Theme Import (`v0.6`)**: Upload or paste any VS Code `.json` / `.jsonc` theme file (supports comments, trailing commas, `#RRGGBBAA` alpha blending, and `tokenColors` syntax mapping).
+- **SHA-256 Verified Self-Updater & Atomic State (`v0.6`)**: Verifies official GitHub Release `sha256` digests before extracting updates and uses atomic temp-rename writes for `~/.antigravity-themes/state.json`.
 - **In-App Quick Switch & Update Capsule (`v0.5`)**: Adds a subtle **`🎨 Themes`** button (`Alt+Shift+T`) right beside Antigravity's sidebar `Settings` button, and gently surfaces a bottom-right update capsule with 1-click lossless self-update only when a new GitHub Release drops.
 - **Bilingual Studio UI (`v0.4`)**: Instant English / Chinese UI toggle, live keyword search, and Origin-hardened loopback API.
 
@@ -61,7 +73,23 @@ Please read https://raw.githubusercontent.com/wangzhancheng9949-ship-it/antigrav
 - **macOS**: `chmod +x start-studio.command && ./start-studio.command`
 - **Linux**: `chmod +x start-studio.sh && ./start-studio.sh`
 
-Your browser will open **`http://127.0.0.1:3399`**, where you can live-preview all 24 themes, overlay procedural/custom wallpapers, apply skins in real time, and generate a persistent desktop launcher.
+Your browser will open **`http://127.0.0.1:3399`**, where you can live-preview all 24 themes, import VS Code `.json`/`.jsonc` themes, overlay procedural/custom wallpapers, apply skins in real time, and generate a persistent desktop launcher.
+
+---
+
+## Compatibility & Clean Uninstall
+
+| Target | Tested Range | Status |
+| :--- | :--- | :--- |
+| **Google Antigravity** | `2.35.x` (compatible with `Antigravity-Hans v0.5.x`) | ✅ Verified |
+| **Windows 10 / 11 (x64)** | Bundled Electron Node `v24` or system Node `>=20` | ✅ Verified on hardware |
+| **macOS / Linux** | `.command` / `.app` & `.sh` / `.desktop` launchers | 🧪 Community testing |
+
+To cleanly stop the daemon, restore live window styles, delete the desktop launcher, and remove `~/.antigravity-themes/`:
+```bash
+node tools/uninstall.mjs            # Windows users can also double-click Uninstall-Theme-Studio.bat
+node tools/uninstall.mjs --dry-run  # Preview what would be removed without touching disk
+```
 
 ---
 

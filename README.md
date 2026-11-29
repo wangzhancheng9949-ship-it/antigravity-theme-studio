@@ -10,6 +10,15 @@
   <img src="./assets/hero-showcase.svg" alt="Antigravity Theme Studio Showcase" width="100%" />
 </p>
 
+<p align="center">
+  <img src="./assets/quick-switch-demo.svg" alt="Quick Switch & Live Theme Morph Demo" width="100%" />
+</p>
+
+> [!IMPORTANT]
+> **生效前提说明（必读）**：由于本项目坚持**零侵入、绝不篡改官方 `app.asar` 安装包**，实时换肤与左下角 `🎨 换肤` 入口依赖客户端的本地回环调试端口（`127.0.0.1`）：
+> - 通过 **`Antigravity 主题版`** 桌面快捷方式或 **`Antigravity-Hans` 汉化版**启动时自动生效；
+> - 若直接双击官方原版图标启动，不会开放挂载端口（打开本地工坊网页时会自动检测并给出 **「🚀 一键以主题版启动客户端」** 引导，你也可以使用面板 4 的 4 项色值手动填入官方外观设置）。
+
 ## 实机工坊截图
 
 <p align="center">
@@ -32,10 +41,11 @@
 为 **Google Antigravity 2.0 桌面端** 打造的跨平台（Windows · macOS · Linux）可视化主题工坊、原生色阶重映射引擎与程序化纹理壁纸工具。
 
 - **零侵入、不怕自动更新**：完全不修改 `app.asar` 与安装目录，不破坏 macOS / Windows 官方代码签名；客户端版本更新后依然无缝生效。
-- **原生级 CSS 变量重映射引擎**：自动扫描并按明度曲线重映射页面全部原生 CSS 颜色变量，深色与浅色无缝翻转，绝无“白底白字”或局部色块割裂，完整保留语法高亮与 Diff 状态色。
-- **重启自动保持 + 汉化无缝联动**：内置轻量持久化守护与跨平台启动器生成，自动兼容 `Antigravity-Hans` 等 CDP 工具，下次打开软件自动套用上次保存的皮肤与壁纸。
-- **零外部依赖、三端开箱即用**：无需安装 Node.js 或 `npm install`，自动复用本机 Node 或 Antigravity 内置运行时。
-- **100% 版权与商标合规**：内置 8 套原创美学色板 + 6 套 MIT 协议社区经典色板，搭配 3 款纯代码程序化生成 SVG 纹理与本地壁纸叠加（仅存本机，不上传）。
+- **持久长连接 + 首帧防闪白引擎**：后台守护采用持久 WebSocket CDP 会话与 `Runtime.addBinding` 毫秒级回调（点击即响应，闲置零轮询开销），配合 `Page.addScriptToEvaluateOnNewDocument` 消除窗口刷新时的闪白，并同步深浅代码块语法高亮色阶。
+- **一键导入 VS Code 主题 (`.json` / `.jsonc`)**：直接上传或粘贴任意 VS Code 主题文件（自动兼容注释、尾随逗号、`#RRGGBBAA` 透明色与 `tokenColors` 语法配色），即刻拥有生态上万款配色。
+- **重启自动保持 + 汉化无缝联动**：内置轻量持久化守护与跨平台启动器生成，自动兼容 `Antigravity-Hans` 等工具，下次打开软件自动套用上次保存的皮肤与壁纸。
+- **零外部依赖、三端架构**：无需安装 Node.js 或 `npm install`，自动复用本机 Node 或 Antigravity 内置运行时。
+- **100% 版权合规与 SHA-256 更新校验**：内置 **24 套 WCAG AA/AAA 精选色板**（10 套工坊原创 + 14 套 MIT 开源经典），搭配 **5 款程序化生成 SVG 纹理**与本地壁纸叠加；自更新自动核验官方 Release `SHA-256` 摘要。
 
 ---
 
@@ -137,6 +147,29 @@ chmod +x start-studio.sh
 - [x] 可视化自由调色器与实时 WCAG 对比度检测
 - [x] 昼夜时段自动切换深浅主题
 - [x] 社区主题一键导入/导出分享码 (`agy-theme://v1/...`)
+
+---
+
+## 兼容性矩阵与干净卸载
+
+### 客户端与系统兼容性
+
+| 环境维度 | 版本 / 范围 | 验证状态 |
+| :--- | :--- | :--- |
+| **Google Antigravity** | `2.35.x`（兼容 `Antigravity-Hans v0.5.x`） | ✅ 已实机验证 |
+| **Windows 10 / 11 (x64)** | 内置 Electron Node `v24` 或系统 Node `>=20` | ✅ 已实机完整验证 |
+| **macOS / Linux** | `.command` / `.app` 与 `.sh` / `.desktop` 启动器 | 🧪 跨平台实现，社区测试中 |
+
+### 一键无痕卸载（零残留）
+
+本项目从不修改 Antigravity 安装目录。如需彻底移除后台守护进程、桌面快捷方式及 `~/.antigravity-themes/` 配置目录：
+- **Windows**：直接双击根目录的 **`Uninstall-Theme-Studio.bat`**（支持传入 `--dry-run` 预检）；
+- **命令行（全平台）**：
+  ```bash
+  node tools/uninstall.mjs
+  # 仅预检将清理的项目而不实际删除：
+  node tools/uninstall.mjs --dry-run
+  ```
 
 ---
 

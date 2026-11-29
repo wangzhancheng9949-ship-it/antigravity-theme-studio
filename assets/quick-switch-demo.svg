@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" width="100%">
+  <style>
+    .win-bg { animation: bgCycle 12s infinite; }
+    .side-bg { animation: sideCycle 12s infinite; }
+    .card-bg { animation: cardCycle 12s infinite; }
+    .fg-txt { animation: fgCycle 12s infinite; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .muted-txt { animation: mutedCycle 12s infinite; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .acc-fill { animation: accCycle 12s infinite; }
+    .acc-txt { animation: accTxtCycle 12s infinite; font-family: Consolas, monospace; font-weight: 700; }
+    .str-txt { animation: strTxtCycle 12s infinite; font-family: Consolas, monospace; }
+    .stage-1 { animation: show1 12s infinite; }
+    .stage-2 { animation: show2 12s infinite; }
+    .stage-3 { animation: show3 12s infinite; }
+    .pulse-ring { animation: clickPulse 12s infinite; transform-origin: 168px 302px; }
+
+    @keyframes bgCycle {
+      0%, 28% { fill: #14151a; }
+      33%, 62% { fill: #050506; }
+      67%, 95% { fill: #F5F4EE; }
+      100% { fill: #14151a; }
+    }
+    @keyframes sideCycle {
+      0%, 28% { fill: #0f1014; }
+      33%, 62% { fill: #0b0b0d; }
+      67%, 95% { fill: #ECEAE2; }
+      100% { fill: #0f1014; }
+    }
+    @keyframes cardCycle {
+      0%, 28% { fill: #1e2029; }
+      33%, 62% { fill: #121110; }
+      67%, 95% { fill: #FFFFFF; }
+      100% { fill: #1e2029; }
+    }
+    @keyframes fgCycle {
+      0%, 28% { fill: #E6E8F0; }
+      33%, 62% { fill: #F3EFE6; }
+      67%, 95% { fill: #2D2B28; }
+      100% { fill: #E6E8F0; }
+    }
+    @keyframes mutedCycle {
+      0%, 28% { fill: #8E95A5; }
+      33%, 62% { fill: #9C9484; }
+      67%, 95% { fill: #6E6A63; }
+      100% { fill: #8E95A5; }
+    }
+    @keyframes accCycle {
+      0%, 28% { fill: #7C6BF0; }
+      33%, 62% { fill: #F59E0B; }
+      67%, 95% { fill: #C96442; }
+      100% { fill: #7C6BF0; }
+    }
+    @keyframes accTxtCycle {
+      0%, 28% { fill: #9D8DF7; }
+      33%, 62% { fill: #FBBF24; }
+      67%, 95% { fill: #B84A27; }
+      100% { fill: #9D8DF7; }
+    }
+    @keyframes strTxtCycle {
+      0%, 28% { fill: #8BD5A0; }
+      33%, 62% { fill: #6EE7B7; }
+      67%, 95% { fill: #1E6F43; }
+      100% { fill: #8BD5A0; }
+    }
+    @keyframes show1 {
+      0%, 29% { opacity: 1; }
+      32%, 96% { opacity: 0; }
+      100% { opacity: 1; }
+    }
+    @keyframes show2 {
+      0%, 30% { opacity: 0; }
+      34%, 62% { opacity: 1; }
+      66%, 100% { opacity: 0; }
+    }
+    @keyframes show3 {
+      0%, 64% { opacity: 0; }
+      68%, 95% { opacity: 1; }
+      99%, 100% { opacity: 0; }
+    }
+    @keyframes clickPulse {
+      0%, 18% { opacity: 0; transform: scale(0.7); }
+      24% { opacity: 0.95; transform: scale(1.18); }
+      31%, 100% { opacity: 0; transform: scale(1.6); }
+    }
+  </style>
+
+  <!-- Outer Frame -->
+  <rect x="4" y="4" width="912" height="332" rx="16" class="win-bg" stroke="#7c6bf0" stroke-opacity="0.35" stroke-width="1.5"/>
+  <path d="M20 4 H900 A16 16 0 0 1 916 20 V38 H4 V20 A16 16 0 0 1 20 4 Z" class="side-bg"/>
+  <circle cx="24" cy="21" r="5.5" fill="#ff5f56"/>
+  <circle cx="42" cy="21" r="5.5" fill="#ffbd2e"/>
+  <circle cx="60" cy="21" r="5.5" fill="#27c93f"/>
+
+  <!-- Dynamic Title -->
+  <text x="460" y="25" text-anchor="middle" font-size="12.5" font-weight="600" class="fg-txt stage-1">1/3 · 点击左下角「🎨 换肤」(Alt+Shift+T) 实时切换</text>
+  <text x="460" y="25" text-anchor="middle" font-size="12.5" font-weight="600" class="fg-txt stage-2">2/3 · 纯黑流金 OLED Pitch Amber（持久长连接 · 零延迟生效）</text>
+  <text x="460" y="25" text-anchor="middle" font-size="12.5" font-weight="600" class="fg-txt stage-3">3/3 · 羊皮书卷 Editorial Parchment（日间自动护眼 + 语法色同步）</text>
+
+  <!-- Sidebar -->
+  <path d="M4 38 H212 V320 A16 16 0 0 0 20 336 H20 A16 16 0 0 1 4 320 Z" class="side-bg"/>
+  <rect x="16" y="54" width="184" height="30" rx="8" class="card-bg"/>
+  <text x="28" y="74" font-size="12.5" font-weight="600" class="fg-txt">+ 新建对话</text>
+  <text x="28" y="106" font-size="12" class="muted-txt">⚡ 自动化</text>
+  <text x="28" y="132" font-size="12" class="muted-txt">🧩 自定义与技能</text>
+  <text x="28" y="166" font-size="11.5" class="muted-txt">最近项目 · Theme Studio</text>
+
+  <!-- Sidebar Bottom Row: Settings + Quick Switch Button -->
+  <text x="22" y="307" font-size="12.5" class="muted-txt">⚙ 设置</text>
+  <rect x="134" y="289" width="68" height="25" rx="6" class="acc-fill" fill-opacity="0.22" stroke="#7c6bf0" stroke-opacity="0.55"/>
+  <text x="168" y="306" text-anchor="middle" font-size="11.5" font-weight="600" class="fg-txt">🎨 换肤</text>
+  <circle cx="168" cy="302" r="18" fill="none" stroke="#a78bfa" stroke-width="2" class="pulse-ring"/>
+
+  <!-- Main Chat Area -->
+  <rect x="520" y="56" width="368" height="38" rx="10" class="card-bg"/>
+  <text x="536" y="80" font-size="12.5" class="fg-txt">支持导入 VS Code 主题和昼夜自动切换吗？</text>
+
+  <!-- Pill Badge -->
+  <rect x="238" y="110" width="246" height="24" rx="12" class="acc-fill" fill-opacity="0.18"/>
+  <text x="252" y="126" font-size="11.5" font-weight="600" class="fg-txt stage-1">✦ 黑曜星云 · Obsidian Nebula</text>
+  <text x="252" y="126" font-size="11.5" font-weight="600" class="fg-txt stage-2">✦ 纯黑流金 · OLED Pitch Amber</text>
+  <text x="252" y="126" font-size="11.5" font-weight="600" class="fg-txt stage-3">✦ 羊皮书卷 · Editorial Parchment</text>
+
+  <text x="238" y="156" font-size="13" class="fg-txt">不改官方安装包，CSS 色阶曲线 + 代码语法高亮同步深浅翻转：</text>
+
+  <!-- Code Block -->
+  <rect x="238" y="172" width="650" height="84" rx="10" class="card-bg"/>
+  <text x="256" y="198" font-size="12.5" class="acc-txt">import</text>
+  <text x="306" y="198" font-size="12.5" font-family="Consolas, monospace" class="fg-txt">{ convertVsCodeTheme }</text>
+  <text x="470" y="198" font-size="12.5" class="acc-txt">from</text>
+  <text x="508" y="198" font-size="12.5" class="str-txt">"./vscode-import.js"</text>
+  <text x="256" y="222" font-size="12.5" class="acc-txt">const</text>
+  <text x="298" y="222" font-size="12.5" font-family="Consolas, monospace" class="fg-txt">skin =</text>
+  <text x="348" y="222" font-size="12.5" class="str-txt">"agy-theme://v1/WCAG-AA-Verified"</text>
+  <text x="256" y="244" font-size="11.5" font-family="Consolas, monospace" class="muted-txt">// 首帧预注入零闪白 · SHA-256 更新完整性校验 · 原生设置自动礼让</text>
+
+  <!-- Input Bar -->
+  <rect x="238" y="276" width="650" height="42" rx="10" class="card-bg"/>
+  <text x="256" y="302" font-size="12.5" class="muted-txt">想聊什么都可以，@引用，/执行动作…</text>
+  <rect x="826" y="285" width="50" height="24" rx="7" class="acc-fill"/>
+  <text x="851" y="301" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffffff" font-family="sans-serif">发送</text>
+</svg>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Antigravity Theme Studio Server v0.2.0 (Windows / macOS / Linux)
- * 支持：14 套内置主题 + 可视化自由调色器 + agy-theme:// 分享码导入导出 + 昼夜自动切换 + 壁纸系统
+ * Antigravity Theme Studio Local Loopback Server (Windows / macOS / Linux)
+ * 支持：24 套精选主题 + 可视化调色器 + VS Code 主题导入 + agy-theme:// 分享码 + 昼夜定时 + 程序化/本地壁纸 + 一键自更新
  */
 
 import http from "node:http";
@@ -22,6 +22,8 @@ import {
   decodeThemeShareCode,
   loadCustomWallpaperDataUrl,
   saveCustomWallpaperDataUrl,
+  isAntigravityProcessRunning,
+  findHansExecutable,
   openExternalUrl,
   ensureDaemonRunning,
   createCrossPlatformLauncher
@@ -32,13 +34,28 @@ import {
   performSelfUpdate,
   scheduleServerRestart
 } from "./updater.mjs";
+import "../gallery/vscode-import.js";
 
 const THEMES_PATH = path.join(PROJECT_ROOT, "themes", "themes.json");
-const GALLERY_PATH = path.join(PROJECT_ROOT, "gallery", "index.html");
+const GALLERY_DIR = path.join(PROJECT_ROOT, "gallery");
+const GALLERY_PATH = path.join(GALLERY_DIR, "index.html");
+const ASSETS_DIR = path.join(PROJECT_ROOT, "assets");
 const RUNTIME_PATH = path.join(PROJECT_ROOT, "tools", "skin-runtime.js");
 const HOST = "127.0.0.1";
-const PORT = 3399;
+const PORT = Number(process.env.AGY_STUDIO_PORT) || 3399;
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp"
+};
 
 function loadAllThemes() {
   const builtin = JSON.parse(fs.readFileSync(THEMES_PATH, "utf8")).themes;
@@ -154,9 +171,22 @@ async function syncHudToRunningPages(state) {
       nonce: state.demoNotice.nonce || ""
     };
   }
+  const allThemes = loadAllThemes();
+  const targetId = resolveEffectiveThemeId(state);
   const expr = buildHudMountExpression({
     localVersion,
     showQuickButton: state.showQuickButton !== false,
+    activeThemeId: targetId || "",
+    wallpaperId: state.wallpaperId || "none",
+    quickThemes: allThemes.map((t) => ({
+      id: t.id,
+      name: t.name,
+      zhName: t.zhName,
+      mode: t.mode,
+      bg: t.native.background,
+      card: t.enhanced?.cardBg || t.native.background,
+      accent: t.native.accent
+    })),
     updateNotice
   });
   let synced = 0;
@@ -189,7 +219,26 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function serveSafeStaticFile(res, baseDir, relativeSubpath) {
+  const safeRel = relativeSubpath.replace(/^\/+/, "");
+  const resolved = path.resolve(baseDir, safeRel);
+  if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
+    res.writeHead(403);
+    res.end("Forbidden");
+    return true;
+  }
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    return false;
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  const mime = MIME_TYPES[ext] || "application/octet-stream";
+  res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
+  res.end(fs.readFileSync(resolved));
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
+  const actualPort = server.address()?.port || PORT;
   const hostHeader = req.headers.host || "";
   if (!hostHeader.startsWith("127.0.0.1:") && !hostHeader.startsWith("localhost:")) {
     res.writeHead(403);
@@ -201,7 +250,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST") {
     const origin = req.headers.origin || "";
     const fetchSite = req.headers["sec-fetch-site"] || "";
-    const allowedOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+    const allowedOrigins = new Set([`http://127.0.0.1:${actualPort}`, `http://localhost:${actualPort}`]);
     if ((origin && !allowedOrigins.has(origin)) || fetchSite === "cross-site") {
       res.writeHead(403);
       res.end("Forbidden: Cross-origin request blocked");
@@ -210,26 +259,49 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    const url = new URL(req.url, `http://${HOST}:${PORT}`);
+    const url = new URL(req.url, `http://${HOST}:${actualPort}`);
 
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
-      const html = fs.readFileSync(GALLERY_PATH, "utf8");
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(html);
-      return;
+    if (req.method === "GET") {
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        const html = fs.readFileSync(GALLERY_PATH, "utf8");
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(html);
+        return;
+      }
+
+      if (url.pathname === "/themes/themes.json") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(fs.readFileSync(THEMES_PATH));
+        return;
+      }
+
+      if (url.pathname.startsWith("/assets/")) {
+        if (serveSafeStaticFile(res, ASSETS_DIR, url.pathname.slice("/assets/".length))) return;
+      }
+
+      if (!url.pathname.startsWith("/api/")) {
+        const sub = url.pathname.startsWith("/gallery/")
+          ? url.pathname.slice("/gallery/".length)
+          : url.pathname.slice(1);
+        if (sub && serveSafeStaticFile(res, GALLERY_DIR, sub)) return;
+      }
     }
 
     if (req.method === "GET" && url.pathname === "/api/status") {
       const cdp = await discoverAntigravityCDP();
       const state = loadUserState();
+      const clientRunningPlain = cdp.connected ? false : isAntigravityProcessRunning();
       sendJson(res, 200, {
         version: getLocalVersion(),
         platform: process.platform,
         connected: cdp.connected,
+        runningWithoutCdp: clientRunningPlain,
+        hansInstalled: Boolean(findHansExecutable()),
         port: cdp.port,
         pageCount: cdp.pages.length,
         state,
         effectiveThemeId: resolveEffectiveThemeId(state),
+        builtinThemes: JSON.parse(fs.readFileSync(THEMES_PATH, "utf8")).themes,
         customThemes: loadCustomThemes(),
         hasCustomWallpaper: Boolean(loadCustomWallpaperDataUrl())
       });
@@ -252,6 +324,37 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/api/launch-themed") {
+      const existingCdp = await discoverAntigravityCDP();
+      if (existingCdp.connected) {
+        ensureDaemonRunning();
+        sendJson(res, 200, { ok: true, connected: true, port: existingCdp.port });
+        return;
+      }
+      if (isAntigravityProcessRunning()) {
+        sendJson(res, 200, {
+          ok: false,
+          runningWithoutCdp: true
+        });
+        return;
+      }
+      saveUserState({ autoPersist: true });
+      ensureDaemonRunning(["--launch"]);
+      let connectedCdp = { connected: false, port: null };
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, 450));
+        connectedCdp = await discoverAntigravityCDP();
+        if (connectedCdp.connected) break;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        launched: true,
+        connected: connectedCdp.connected,
+        port: connectedCdp.port
+      });
+      return;
+    }
+
     if (req.method === "POST" && url.pathname === "/api/custom-theme") {
       const body = await readJsonBody(req);
       const themeObj = body.shareCode
@@ -260,6 +363,31 @@ const server = http.createServer(async (req, res) => {
       const customThemes = saveCustomTheme(themeObj);
       const shareCode = encodeThemeShareCode(themeObj);
       sendJson(res, 200, { ok: true, theme: themeObj, shareCode, customThemes });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/import-vscode-theme") {
+      const { rawJson, fileName = "" } = await readJsonBody(req);
+      const converted = globalThis.AgyVsCodeTheme.convertVsCodeTheme(rawJson, fileName);
+      const validated = buildCustomThemeObject({
+        id: converted.id,
+        name: converted.name,
+        zhName: converted.zhName,
+        background: converted.native.background,
+        foreground: converted.native.foreground,
+        accent: converted.native.accent,
+        sidebarBg: converted.enhanced.sidebarBg,
+        cardBg: converted.enhanced.cardBg,
+        codeBg: converted.enhanced.codeBg,
+        syntax: converted.syntax,
+        category: "vscode-import"
+      });
+      validated.license = "VS Code Import";
+      validated.description = converted.description;
+      validated.enDescription = converted.enDescription;
+      const customThemes = saveCustomTheme(validated);
+      const shareCode = encodeThemeShareCode(validated);
+      sendJson(res, 200, { ok: true, theme: validated, shareCode, customThemes });
       return;
     }
 
@@ -330,7 +458,6 @@ const server = http.createServer(async (req, res) => {
 
       const savedState = saveUserState({
         activeThemeId: theme.id,
-        // 手动点选具体主题时，默认不强制覆盖定时配置，若用户开启了定时可按当前时段生效或暂时手动优先
         scheduleEnabled: Boolean(body.keepSchedule ? loadUserState().scheduleEnabled : false),
         enhanced: Boolean(enhanced),
         autoPersist: Boolean(autoPersist),
@@ -348,7 +475,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, {
           ok: true,
           savedOnly: true,
-          message: "已保存主题配置；点击「生成桌面启动器」打开客户端即可自动生效。"
+          runningWithoutCdp: isAntigravityProcessRunning()
         });
         return;
       }
@@ -357,6 +484,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         ...live,
         themeName: theme.zhName,
+        enThemeName: theme.name,
         shareCode: encodeThemeShareCode(theme),
         state: savedState
       });
@@ -426,16 +554,20 @@ const server = http.createServer(async (req, res) => {
 
 server.on("error", async (err) => {
   if (err.code === "EADDRINUSE") {
-    openExternalUrl(`http://${HOST}:${PORT}`);
-    process.exit(0);
+    if (!process.argv.includes("--no-open")) {
+      openExternalUrl(`http://${HOST}:${PORT}`);
+    }
+    setTimeout(() => process.exit(0), 250);
+    return;
   }
   console.error(err);
   process.exit(1);
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Antigravity Theme Studio v${getLocalVersion()} running at http://${HOST}:${PORT}`);
+  const actualPort = server.address()?.port || PORT;
+  console.log(`Antigravity Theme Studio v${getLocalVersion()} running at http://${HOST}:${actualPort}`);
   if (!process.argv.includes("--no-open")) {
-    openExternalUrl(`http://${HOST}:${PORT}`);
+    openExternalUrl(`http://${HOST}:${actualPort}`);
   }
 });
