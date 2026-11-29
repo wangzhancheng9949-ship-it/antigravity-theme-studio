@@ -1,4 +1,3 @@
-# Copy to .github/workflows/ci.yml after running `gh auth refresh -h github.com -s workflow`
 name: Theme Studio Integrity CI
 
 on:
@@ -11,6 +10,7 @@ permissions:
 
 jobs:
   verify:
+    name: Verify Themes, AST & HTTP Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

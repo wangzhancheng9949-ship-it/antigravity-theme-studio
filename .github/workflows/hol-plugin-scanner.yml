@@ -1,8 +1,8 @@
-# Copy to .github/workflows/hol-plugin-scanner.yml after running `gh auth refresh -h github.com -s workflow`
 name: HOL Plugin Scanner
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
