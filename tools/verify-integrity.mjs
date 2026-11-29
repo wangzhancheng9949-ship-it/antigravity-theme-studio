@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Automated Integrity & Contrast Verification Suite (CI Gate)
+ * Automated Integrity, Contrast & Syntax Verification Suite (Zero-Eval CI Gate)
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   PROJECT_ROOT,
   encodeThemeShareCode,
@@ -42,6 +44,8 @@ const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
 assert.ok(Array.isArray(catalog.themes) && catalog.themes.length >= 24, "Expected at least 24 built-in themes");
 
 const seenIds = new Set();
+const astSnippets = [];
+
 for (const t of catalog.themes) {
   assert.ok(t.id && /^[a-z0-9-]+$/.test(t.id), `Invalid theme id: ${t.id}`);
   assert.ok(!seenIds.has(t.id), `Duplicate theme id: ${t.id}`);
@@ -67,29 +71,45 @@ for (const t of catalog.themes) {
   assert.equal(decoded.native.background, t.native.background.toUpperCase());
   assert.equal(decoded.native.accent, t.native.accent.toUpperCase());
 
-  // Runtime AST validity check across wallpapers
   const expr = buildPageApplyExpression({ theme: t, enhanced: true, wallpaperId: "cyber-grid" });
-  new Function("return " + expr);
+  astSnippets.push(`(() => { return ${expr}; });`);
 }
 
-// Gallery sync & inline script AST check
+// Gallery sync & inline script syntax check
 const html = fs.readFileSync(galleryPath, "utf8");
 for (const id of seenIds) {
   assert.ok(html.includes(`"id": "${id}"`), `Theme "${id}" is not synced into gallery/index.html (run npm run sync)`);
 }
 const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
 assert.ok(scriptMatch, "Missing inline <script> in gallery/index.html");
-new Function(scriptMatch[1]);
+astSnippets.push(`(() => {\n${scriptMatch[1]}\n});`);
 
-// In-App HUD & Daemon tick AST checks
-new Function("return " + buildDaemonTickExpression({ expectedThemeSig: "sig", expectTheme: true, expectedHudSig: "hud" }));
-new Function("return " + buildHudMountExpression({
-  localVersion: "0.5.0",
-  showQuickButton: true,
-  updateNotice: { currentVersion: "0.4.0", latestVersion: "0.5.0", isDemo: false },
-  flashToast: { id: "1", text: "Updated" }
-}));
-new Function("return " + buildFullCleanupExpression());
+// In-App HUD & Daemon tick syntax checks
+astSnippets.push(
+  `(() => { return ${buildDaemonTickExpression({ expectedThemeSig: "sig", expectTheme: true, expectedHudSig: "hud" })}; });`
+);
+astSnippets.push(
+  `(() => { return ${buildHudMountExpression({
+    localVersion: "0.5.0",
+    showQuickButton: true,
+    updateNotice: { currentVersion: "0.4.0", latestVersion: "0.5.0", isDemo: false },
+    flashToast: { id: "1", text: "Updated" }
+  })}; });`
+);
+astSnippets.push(`(() => { return ${buildFullCleanupExpression()}; });`);
+
+// Parse AST safely via `node --check` without dynamic evaluation
+const tmpCheckFile = path.join(os.tmpdir(), `agy-ast-verify-${process.pid}-${Date.now()}.cjs`);
+fs.writeFileSync(tmpCheckFile, astSnippets.join("\n\n"), "utf8");
+try {
+  execFileSync(process.execPath, ["--check", tmpCheckFile], {
+    stdio: "pipe",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    windowsHide: true
+  });
+} finally {
+  try { fs.unlinkSync(tmpCheckFile); } catch {}
+}
 
 // Schedule & SemVer checks
 assert.equal(

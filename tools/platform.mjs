@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, exec, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -287,15 +287,32 @@ export function findHansExecutable() {
 }
 
 /**
- * 打开系统默认浏览器（Windows / macOS / Linux）
+ * 安全打开系统默认浏览器（Windows / macOS / Linux，无 Shell 拼接）
  */
 export function openExternalUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return;
+  }
+  const href = parsed.href;
   if (process.platform === "win32") {
-    exec(`cmd /c start "" "${url}"`);
+    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", href], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
+    child.unref();
   } else if (process.platform === "darwin") {
-    exec(`open "${url}"`);
+    const child = spawn("open", [href], { detached: true, stdio: "ignore" });
+    child.unref();
   } else {
-    exec(`xdg-open "${url}"`);
+    const child = spawn("xdg-open", [href], { detached: true, stdio: "ignore" });
+    child.unref();
   }
 }
 
