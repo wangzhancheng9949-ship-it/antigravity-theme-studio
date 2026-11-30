@@ -38,6 +38,8 @@
   let latestUpdateInfo = null;
   let hudShowQuick = true;
   let hudAutoUpdate = true;
+  let launchMode = "auto";
+  let stockTakenOver = false;
   let lastConnData = null;
 
   function t(key, vars) {
@@ -200,6 +202,8 @@
   function syncHudToggleLabels() {
     const qEl = document.getElementById("hudQuickToggle");
     const nEl = document.getElementById("hudNoticeToggle");
+    const mEl = document.getElementById("launchModeToggle");
+    const tkEl = document.getElementById("takeoverShortcutBtn");
     if (qEl) {
       qEl.classList.toggle("active", hudShowQuick);
       qEl.textContent = t("hudQuickState", { state: hudShowQuick ? t("stateOn") : t("stateOff") });
@@ -207,6 +211,18 @@
     if (nEl) {
       nEl.classList.toggle("active", hudAutoUpdate);
       nEl.textContent = t("hudNoticeState", { state: hudAutoUpdate ? t("stateOn") : t("stateOff") });
+    }
+    if (mEl) {
+      const showModeBtn = Boolean(lastConnData && lastConnData.hansInstalled);
+      mEl.style.display = showModeBtn ? "" : "none";
+      mEl.classList.toggle("active", launchMode === "stock");
+      mEl.textContent = launchMode === "stock" ? t("launchModeStock") : t("launchModeAuto");
+    }
+    if (tkEl) {
+      const hideOnMac = Boolean(lastConnData && lastConnData.platform === "darwin");
+      tkEl.style.display = hideOnMac ? "none" : "";
+      tkEl.classList.toggle("active", stockTakenOver);
+      tkEl.textContent = stockTakenOver ? t("takeoverBtnActive") : t("takeoverBtnIdle");
     }
   }
 
@@ -704,6 +720,8 @@
     const st = data.state || {};
     hudShowQuick = st.showQuickButton !== false;
     hudAutoUpdate = st.autoCheckUpdate !== false;
+    launchMode = st.launchMode === "stock" ? "stock" : "auto";
+    stockTakenOver = Boolean(data.stockShortcutTakenOver);
     populateScheduleSelects(st.dayThemeId, st.nightThemeId);
     document.getElementById("dayStartInput").value = st.dayStart || "07:30";
     document.getElementById("nightStartInput").value = st.nightStart || "19:00";
@@ -1062,9 +1080,43 @@
       showToast(t("toastLocalNeededLauncher"));
       return;
     }
-    const res = await fetch("/api/create-launcher", { method: "POST" });
+    const res = await fetch("/api/create-launcher", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang: uiLang, mode: launchMode })
+    });
     const data = await res.json();
     if (data.ok) showToast(t("toastLauncherCreated", { path: data.path }));
+  });
+
+  document.getElementById("takeoverShortcutBtn").addEventListener("click", async () => {
+    if (isOnlineStaticMode()) {
+      showToast(t("toastLocalNeededLauncher"));
+      return;
+    }
+    try {
+      const action = stockTakenOver ? "restore" : "takeover";
+      const res = await fetch("/api/takeover-shortcut", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        showToast(t("toastTakeoverUnsupported", { msg: data.message || data.error || "" }));
+        return;
+      }
+      stockTakenOver = Boolean(data.takenOver);
+      syncHudToggleLabels();
+      showToast(stockTakenOver ? t("toastTakeoverDone") : t("toastRestoreDone"));
+    } catch {
+      showToast(t("toastLocalNeededLauncher"));
+    }
+  });
+
+  document.getElementById("launchModeToggle").addEventListener("click", () => {
+    const nextMode = launchMode === "stock" ? "auto" : "stock";
+    saveHudSettings({ launchMode: nextMode });
   });
 
   document.querySelectorAll(".copy-btn[data-copy]").forEach((btn) => {
@@ -1153,15 +1205,24 @@
       showToast(t("toastLocalNeededHud"));
       return;
     }
-    const res = await fetch("/api/hud-settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch)
-    });
-    const data = await res.json();
-    if (data.ok) {
-      syncHudToggleLabels();
-      showToast(data.connected ? t("toastHudSyncedLive") : t("toastHudSavedPending"));
+    try {
+      const res = await fetch("/api/hud-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (data.state) {
+          hudShowQuick = data.state.showQuickButton !== false;
+          hudAutoUpdate = data.state.autoCheckUpdate !== false;
+          launchMode = data.state.launchMode || "auto";
+        }
+        syncHudToggleLabels();
+        showToast(data.connected ? t("toastHudSyncedLive") : t("toastHudSavedPending"));
+      }
+    } catch {
+      showToast(t("toastLocalNeededHud"));
     }
   }
 

@@ -17,9 +17,9 @@
 </p>
 
 > [!IMPORTANT]
-> **How Live Skinning Attaches (Read First)**: To stay 100% non-intrusive (never patching `app.asar` or breaking OS signatures), live theming and the bottom-left `🎨 Themes` button attach via Antigravity's local loopback debug port (`127.0.0.1`):
-> - Works automatically when launched via the generated **`Antigravity Themed`** desktop launcher (or `Antigravity-Hans`);
-> - Launching from the plain stock icon does not expose a debug port—when detected, the Studio displays a clear banner with a **1-click `🚀 Launch Themed Client`** button (or you can copy the 4 manual fallback hex values from Panel 4).
+> **How Live Skinning Attaches (Works 100% Standalone — No Localization Tool Needed)**: To stay non-intrusive without patching `app.asar`, live theming and the in-app `🎨 Themes` popover attach via Antigravity's local loopback debug port (`127.0.0.1`):
+> - **Option A (Zero Habit Change — Recommended)**: Click **`🔗 Upgrade Stock Desktop Icon`** in Studio (backs up your original `Antigravity.lnk` / `.desktop` byte-for-byte and restores it cleanly on click or uninstall), then keep launching `Antigravity` from your normal Desktop icon!
+> - **Option B (Dedicated Launcher)**: Click **`📌 Generate Persistent Desktop Launcher`** to create `Antigravity Themed.lnk` (Windows), `Antigravity Themed.app` (macOS), or `antigravity-themed.desktop` (Linux).
 
 ## Studio Screenshots
 

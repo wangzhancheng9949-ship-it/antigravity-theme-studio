@@ -14,7 +14,8 @@ import {
   USER_STATE_DIR,
   DAEMON_LOCK_FILE,
   CANDIDATE_CDP_PORTS,
-  getLauncherPaths
+  getLauncherPaths,
+  restoreStockShortcuts
 } from "./platform.mjs";
 import { buildFullCleanupExpression } from "./skin-runtime.js";
 
@@ -130,6 +131,16 @@ export async function runUninstall({
     });
   }
 
+  // 2.5 逐字节无损还原曾接管的官方原版桌面快捷方式
+  const restoredRes = restoreStockShortcuts({ stateDir, dryRun });
+  for (const r of restoredRes.restored) {
+    actions.push({
+      type: "stock-shortcut",
+      target: r.originalPath,
+      status: r.status
+    });
+  }
+
   // 3. 移除桌面/应用菜单启动器
   for (const launcher of getLauncherPaths(homeDir)) {
     if (fs.existsSync(launcher)) {
@@ -153,6 +164,18 @@ export async function runUninstall({
       actions.push({ type: "state-dir", target: stateDir, status: "not-present" });
     }
   } else {
+    if (!dryRun && fs.existsSync(stateDir)) {
+      for (const scriptName of [
+        "launch-themed.ps1",
+        "launch-themed.vbs",
+        "launch-themed.sh",
+        "launch-stock-themed.ps1",
+        "launch-stock-themed.vbs",
+        "launch-stock-themed.sh"
+      ]) {
+        try { fs.unlinkSync(path.join(stateDir, scriptName)); } catch {}
+      }
+    }
     actions.push({ type: "state-dir", target: stateDir, status: "kept" });
   }
 

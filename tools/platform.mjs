@@ -2,6 +2,7 @@
  * Cross-Platform Environment, Atomic State & Launcher Utilities (Windows / macOS / Linux)
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -73,6 +74,7 @@ export function loadUserState() {
     autoPersist: true,
     showQuickButton: true,
     autoCheckUpdate: true,
+    launchMode: "auto",
     allowFallbackPort: true,
     dismissedUpdateVersion: "",
     updateCache: null,
@@ -474,7 +476,7 @@ export function launchStudioServer() {
  */
 export function ensureDaemonRunning(extraArgs = []) {
   ensureStateDir();
-  if (fs.existsSync(DAEMON_LOCK_FILE)) {
+  if (!extraArgs.includes("--launch") && fs.existsSync(DAEMON_LOCK_FILE)) {
     try {
       const pid = Number(fs.readFileSync(DAEMON_LOCK_FILE, "utf8").trim());
       if (pid > 0) {
@@ -497,23 +499,43 @@ export function ensureDaemonRunning(extraArgs = []) {
   return { alreadyRunning: false, pid: child.pid };
 }
 
+export function resolveDesktopDir(home = os.homedir()) {
+  let desktopDir = path.join(home, "Desktop");
+  if (process.platform === "win32" && home === os.homedir()) {
+    try {
+      const resolved = execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 2500 }
+      ).trim();
+      if (resolved && fs.existsSync(resolved)) desktopDir = resolved;
+    } catch {}
+  }
+  return desktopDir;
+}
+
+export function detectPreferChineseLocale(langHint = "") {
+  if (langHint === "zh") return true;
+  if (langHint === "en") return false;
+  try {
+    const sysLoc = Intl.DateTimeFormat().resolvedOptions().locale || "";
+    if (/^zh/i.test(sysLoc)) return true;
+    if (sysLoc) return false;
+  } catch {}
+  const envLang = process.env.LANG || process.env.LC_ALL || "";
+  return /^zh/i.test(envLang);
+}
+
 /**
  * 获取各平台生成的桌面/应用启动器路径清单（供创建与卸载统一读取单一事实源）
  */
 export function getLauncherPaths(home = os.homedir()) {
   if (process.platform === "win32") {
-    let desktopDir = path.join(home, "Desktop");
-    if (home === os.homedir()) {
-      try {
-        const resolved = execFileSync(
-          "powershell.exe",
-          ["-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-          { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 2500 }
-        ).trim();
-        if (resolved && fs.existsSync(resolved)) desktopDir = resolved;
-      } catch {}
-    }
-    return [path.join(desktopDir, "Antigravity 主题版.lnk")];
+    const desktopDir = resolveDesktopDir(home);
+    return [
+      path.join(desktopDir, "Antigravity 主题版.lnk"),
+      path.join(desktopDir, "Antigravity Themed.lnk")
+    ];
   }
   if (process.platform === "darwin") {
     return [path.join(home, "Applications", "Antigravity Themed.app")];
@@ -521,83 +543,137 @@ export function getLauncherPaths(home = os.homedir()) {
   return [path.join(home, ".local", "share", "applications", "antigravity-themed.desktop")];
 }
 
-/**
- * 跨平台创建「Antigravity 主题版」一键启动快捷方式（自动带起客户端/汉化 + 皮肤守护）
- */
-export function createCrossPlatformLauncher() {
-  const home = os.homedir();
+function writeWin32RunnerScripts({ stateDir = USER_STATE_DIR, baseName = "launch-themed", forceStock = false, useFallbackPort = true } = {}) {
   const daemonScript = path.join(__dirname, "daemon.mjs");
   const agyExe = findAntigravityExecutable();
-  const hansExe = findHansExecutable();
+  const hansExe = forceStock ? null : findHansExecutable();
+  const targetNodeExe = agyExe || process.execPath;
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const psLauncherPath = path.join(stateDir, `${baseName}.ps1`);
+  const agyArgsLine = useFallbackPort
+    ? `    Start-Process -FilePath $agy -ArgumentList '--remote-debugging-port=${FALLBACK_LAUNCH_PORT}'`
+    : `    Start-Process -FilePath $agy`;
+  const launchBranchLines = forceStock
+    ? [
+        `  if ($agy -and (Test-Path $agy)) {`,
+        agyArgsLine,
+        `  }`
+      ]
+    : [
+        `  $preferStock = $false`,
+        `  $sf = '${path.join(stateDir, "state.json").replace(/'/g, "''")}'`,
+        `  if (Test-Path $sf) {`,
+        `    try {`,
+        `      $st = Get-Content $sf -Raw -Encoding UTF8 | ConvertFrom-Json`,
+        `      if ($st.launchMode -eq 'stock') { $preferStock = $true }`,
+        `    } catch {}`,
+        `  }`,
+        `  if ((-not $preferStock) -and $hans -and (Test-Path $hans)) {`,
+        `    Start-Process -FilePath $hans -ArgumentList '--app','--nogui' -WindowStyle Hidden`,
+        `  } elseif ($agy -and (Test-Path $agy)) {`,
+        agyArgsLine,
+        `  }`
+      ];
+  const psLines = [
+    `$ErrorActionPreference = 'SilentlyContinue'`,
+    `$ports = @(58321, 58322, 58323, 58324, 58325, 9222, 9223)`,
+    `function Test-CdpReady {`,
+    `  foreach ($p in $ports) {`,
+    `    try {`,
+    `      $r = Invoke-WebRequest -Uri "http://127.0.0.1:$p/json/list" -UseBasicParsing -TimeoutSec 1`,
+    `      if ($r.StatusCode -eq 200 -and $r.Content -match 'webSocketDebuggerUrl') { return $true }`,
+    `    } catch {}`,
+    `  }`,
+    `  return $false`,
+    `}`,
+    `if (-not (Test-CdpReady)) {`,
+    `  $hans = '${(hansExe || "").replace(/'/g, "''")}'`,
+    `  $agy = '${(agyExe || "").replace(/'/g, "''")}'`,
+    ...launchBranchLines,
+    `  for ($i = 0; $i -lt 40; $i++) {`,
+    `    Start-Sleep -Milliseconds 500`,
+    `    if (Test-CdpReady) { break }`,
+    `  }`,
+    `  Start-Sleep -Milliseconds 800`,
+    `}`,
+    `$psi = New-Object System.Diagnostics.ProcessStartInfo`,
+    `$psi.FileName = '${targetNodeExe.replace(/'/g, "''")}'`,
+    `$psi.Arguments = '"${daemonScript.replace(/'/g, "''")}"'`,
+    `$psi.UseShellExecute = $false`,
+    `$psi.CreateNoWindow = $true`,
+    `$psi.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'`,
+    `[System.Diagnostics.Process]::Start($psi) | Out-Null`
+  ];
+  fs.writeFileSync(psLauncherPath, psLines.join("\r\n"), "utf8");
+
+  const vbsPath = path.join(stateDir, `${baseName}.vbs`);
+  const vbsContent = [
+    `Set sh = CreateObject("WScript.Shell")`,
+    `sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${psLauncherPath}""", 0, False`
+  ].join("\r\n");
+  fs.writeFileSync(vbsPath, vbsContent, "utf8");
+
+  return { psLauncherPath, vbsPath, agyExe };
+}
+
+/**
+ * 跨平台创建「Antigravity 主题版 / Antigravity Themed」一键启动快捷方式
+ */
+export function createCrossPlatformLauncher({ lang = "", mode = "" } = {}) {
+  const home = os.homedir();
+  const daemonScript = path.join(__dirname, "daemon.mjs");
   const state = loadUserState();
+  const effectiveMode = mode || state.launchMode || "auto";
+  const agyExe = findAntigravityExecutable();
+  const hansExe = findHansExecutable();
   const useFallbackPort = state.allowFallbackPort !== false;
+  const preferZh = detectPreferChineseLocale(lang);
 
   if (process.platform === "win32") {
-    const [lnkPath] = getLauncherPaths(home);
-    const targetNodeExe = agyExe || process.execPath;
+    const desktopDir = resolveDesktopDir(home);
+    const fileName = preferZh ? "Antigravity 主题版.lnk" : "Antigravity Themed.lnk";
+    const lnkPath = path.join(desktopDir, fileName);
     ensureStateDir();
 
-    const psLauncherPath = path.join(USER_STATE_DIR, "launch-themed.ps1");
-    const agyArgsLine = useFallbackPort
-      ? `    Start-Process -FilePath $agy -ArgumentList '--remote-debugging-port=${FALLBACK_LAUNCH_PORT}'`
-      : `    Start-Process -FilePath $agy`;
-    const psLines = [
-      `$ErrorActionPreference = 'SilentlyContinue'`,
-      `$ports = @(58321, 58322, 58323, 58324, 58325, 9222, 9223)`,
-      `function Test-CdpReady {`,
-      `  foreach ($p in $ports) {`,
-      `    try {`,
-      `      $r = Invoke-WebRequest -Uri "http://127.0.0.1:$p/json/list" -UseBasicParsing -TimeoutSec 1`,
-      `      if ($r.StatusCode -eq 200 -and $r.Content -match 'webSocketDebuggerUrl') { return $true }`,
-      `    } catch {}`,
-      `  }`,
-      `  return $false`,
-      `}`,
-      `if (-not (Test-CdpReady)) {`,
-      `  $hans = '${(hansExe || "").replace(/'/g, "''")}'`,
-      `  $agy = '${(agyExe || "").replace(/'/g, "''")}'`,
-      `  if ($hans -and (Test-Path $hans)) {`,
-      `    Start-Process -FilePath $hans -ArgumentList '--app','--nogui' -WindowStyle Hidden`,
-      `  } elseif ($agy -and (Test-Path $agy)) {`,
-      agyArgsLine,
-      `  }`,
-      `  for ($i = 0; $i -lt 40; $i++) {`,
-      `    Start-Sleep -Milliseconds 500`,
-      `    if (Test-CdpReady) { break }`,
-      `  }`,
-      `  Start-Sleep -Milliseconds 800`,
-      `}`,
-      `$psi = New-Object System.Diagnostics.ProcessStartInfo`,
-      `$psi.FileName = '${targetNodeExe.replace(/'/g, "''")}'`,
-      `$psi.Arguments = '"${daemonScript.replace(/'/g, "''")}"'`,
-      `$psi.UseShellExecute = $false`,
-      `$psi.CreateNoWindow = $true`,
-      `$psi.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'`,
-      `[System.Diagnostics.Process]::Start($psi) | Out-Null`
-    ];
-    fs.writeFileSync(psLauncherPath, psLines.join("\r\n"), "utf8");
-
-    const vbsPath = path.join(USER_STATE_DIR, "launch-themed.vbs");
-    const vbsContent = [
-      `Set sh = CreateObject("WScript.Shell")`,
-      `sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${psLauncherPath}""", 0, False`
-    ].join("\r\n");
-    fs.writeFileSync(vbsPath, vbsContent, "utf8");
+    const { vbsPath } = writeWin32RunnerScripts({
+      stateDir: USER_STATE_DIR,
+      baseName: "launch-themed",
+      forceStock: false,
+      useFallbackPort
+    });
 
     fs.mkdirSync(path.dirname(lnkPath), { recursive: true });
+    const desc = preferZh
+      ? "Antigravity (自动挂载自定义主题)"
+      : "Antigravity (Launch with Theme Studio)";
     const psShortcut = [
       `$sh = New-Object -ComObject WScript.Shell`,
       `$lnk = $sh.CreateShortcut('${lnkPath.replace(/'/g, "''")}')`,
       `$lnk.TargetPath = 'wscript.exe'`,
       `$lnk.Arguments = '"${vbsPath.replace(/'/g, "''")}"'`,
       agyExe ? `$lnk.IconLocation = '${agyExe.replace(/'/g, "''")},0'` : "",
-      `$lnk.Description = 'Antigravity (自动挂载自定义主题与汉化)'`,
+      `$lnk.Description = '${desc}'`,
       `$lnk.Save()`
     ].filter(Boolean).join("; ");
 
     execFileSync("powershell.exe", ["-NoProfile", "-Command", psShortcut], { windowsHide: true });
-    return { platform: "win32", path: lnkPath };
+    return { platform: "win32", path: lnkPath, mode: effectiveMode };
   }
+
+  const stateJsonPath = path.join(USER_STATE_DIR, "state.json");
+  const buildPosixLaunchLines = () => {
+    const portArg = useFallbackPort ? ` --remote-debugging-port=${FALLBACK_LAUNCH_PORT}` : "";
+    const stockLine = agyExe ? `"${agyExe}"${portArg} >/dev/null 2>&1 &` : `:`;
+    if (!hansExe) return [`  ${stockLine}`];
+    return [
+      `  if [ -f "${stateJsonPath}" ] && grep -Eq '"launchMode"[[:space:]]*:[[:space:]]*"stock"' "${stateJsonPath}"; then`,
+      `    ${stockLine}`,
+      `  else`,
+      `    "${hansExe}" --app >/dev/null 2>&1 &`,
+      `  fi`
+    ];
+  };
 
   if (process.platform === "darwin") {
     const [appBundle] = getLauncherPaths(home);
@@ -605,16 +681,10 @@ export function createCrossPlatformLauncher() {
     fs.mkdirSync(appDir, { recursive: true });
     const binPath = path.join(appDir, "Antigravity Themed");
     const nodeCmd = agyExe ? `ELECTRON_RUN_AS_NODE=1 "${agyExe}"` : `"${process.execPath}"`;
-    const portArg = useFallbackPort ? ` --remote-debugging-port=${FALLBACK_LAUNCH_PORT}` : "";
-    const launchCmd = hansExe
-      ? `"${hansExe}" --app >/dev/null 2>&1 &`
-      : agyExe
-        ? `"${agyExe}"${portArg} >/dev/null 2>&1 &`
-        : `:`;
     const script = [
       "#!/bin/bash",
       "if ! curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 && ! curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then",
-      `  ${launchCmd}`,
+      ...buildPosixLaunchLines(),
       "  for i in $(seq 1 30); do",
       "    sleep 0.5",
       "    if curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 || curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then break; fi",
@@ -630,23 +700,19 @@ export function createCrossPlatformLauncher() {
       `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Antigravity Themed</string><key>CFBundleIdentifier</key><string>community.antigravity.themed</string><key>CFBundleName</key><string>Antigravity Themed</string></dict></plist>`,
       "utf8"
     );
-    return { platform: "darwin", path: appBundle };
+    return { platform: "darwin", path: appBundle, mode: effectiveMode };
   }
 
   // Linux (.desktop entry + wrapper shell script)
   ensureStateDir();
   const wrapperSh = path.join(USER_STATE_DIR, "launch-themed.sh");
   const nodeCmd = agyExe ? `ELECTRON_RUN_AS_NODE=1 "${agyExe}"` : `"${process.execPath}"`;
-  const portArg = useFallbackPort ? ` --remote-debugging-port=${FALLBACK_LAUNCH_PORT}` : "";
-  const launchCmd = hansExe
-    ? `"${hansExe}" --app >/dev/null 2>&1 &`
-    : `"${agyExe}"${portArg} >/dev/null 2>&1 &`;
   fs.writeFileSync(
     wrapperSh,
     [
       "#!/usr/bin/env bash",
       "if ! curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 && ! curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then",
-      `  ${launchCmd}`,
+      ...buildPosixLaunchLines(),
       "  for i in $(seq 1 30); do",
       "    sleep 0.5",
       "    if curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 || curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then break; fi",
@@ -670,5 +736,209 @@ export function createCrossPlatformLauncher() {
     "Categories=Development;Utility;"
   ].join("\n");
   fs.writeFileSync(desktopFile, content, { mode: 0o755 });
-  return { platform: "linux", path: desktopFile };
+  return { platform: "linux", path: desktopFile, mode: effectiveMode };
+}
+
+export function getStockShortcutCandidates(home = os.homedir()) {
+  if (process.platform === "win32") {
+    return [path.join(resolveDesktopDir(home), "Antigravity.lnk")];
+  }
+  if (process.platform === "linux") {
+    return [
+      path.join(resolveDesktopDir(home), "antigravity.desktop"),
+      path.join(home, ".local", "share", "applications", "antigravity.desktop")
+    ];
+  }
+  return [];
+}
+
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex").toLowerCase();
+}
+
+export function isStockShortcutTakenOver({ stateDir = USER_STATE_DIR } = {}) {
+  const manifestPath = path.join(stateDir, "shortcut-backups.json");
+  try {
+    if (!fs.existsSync(manifestPath)) return false;
+    const data = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    return Array.isArray(data.items) && data.items.some((x) => x.originalPath && fs.existsSync(x.backupPath));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 无损备份并接管桌面原有官方快捷方式（例如 Desktop\Antigravity.lnk）：
+ *   - 首次接管前将原文件逐字节复制至 backups/ 并记录原始 SHA-256；
+ *   - 默认以纯原版带端口模式启动（forceStock=true），兼顾未装汉化用户与「原版/汉化双图标」用户；
+ *   - 卸载或点击还原时逐字节恢复原始文件并核验 SHA-256。
+ */
+export function takeoverStockShortcut({
+  homeDir = os.homedir(),
+  stateDir = USER_STATE_DIR,
+  forceStock = true,
+  customWriter = null
+} = {}) {
+  if (process.platform === "darwin" && !customWriter) {
+    return {
+      ok: false,
+      reason: "macos-signed-bundle",
+      message: "macOS 官方 App 含系统签名保护，请直接使用生成的 Antigravity Themed.app"
+    };
+  }
+
+  const candidates = getStockShortcutCandidates(homeDir).filter((p) => fs.existsSync(p));
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      reason: "not-found",
+      message: "未在桌面找到原有的 Antigravity 快捷方式，请使用「生成桌面启动器」按钮新建图标"
+    };
+  }
+
+  if (process.platform === "linux" && !customWriter && !findAntigravityExecutable()) {
+    return {
+      ok: false,
+      reason: "executable-not-found",
+      message: "未定位到 Antigravity 可执行路径，请使用「生成桌面启动器」按钮"
+    };
+  }
+
+  const backupDir = path.join(stateDir, "backups");
+  const manifestPath = path.join(stateDir, "shortcut-backups.json");
+  fs.mkdirSync(backupDir, { recursive: true });
+
+  let manifest = { version: 1, items: [] };
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (Array.isArray(parsed.items)) manifest = parsed;
+    }
+  } catch {}
+
+  let state = loadUserState();
+  try {
+    const localStatePath = path.join(stateDir, "state.json");
+    if (fs.existsSync(localStatePath)) {
+      state = { ...state, ...JSON.parse(fs.readFileSync(localStatePath, "utf8")) };
+    }
+  } catch {}
+  const useFallbackPort = state.allowFallbackPort !== false;
+  const patchedPaths = [];
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const origPath = candidates[idx];
+    let existingEntry = manifest.items.find((x) => x.originalPath === origPath);
+    if (!existingEntry || !fs.existsSync(existingEntry.backupPath)) {
+      const pathHash = crypto.createHash("sha256").update(origPath).digest("hex").slice(0, 10);
+      const bakName = `${pathHash}-${path.basename(origPath)}.bak`;
+      const bakPath = path.join(backupDir, bakName);
+      fs.copyFileSync(origPath, bakPath);
+      const origHash = sha256File(bakPath);
+      manifest.items = manifest.items.filter((x) => x.originalPath !== origPath);
+      existingEntry = {
+        originalPath: origPath,
+        backupPath: bakPath,
+        originalSha256: origHash,
+        takenOverAt: new Date().toISOString()
+      };
+      manifest.items.push(existingEntry);
+    }
+
+    if (typeof customWriter === "function") {
+      customWriter(origPath);
+    } else if (process.platform === "win32") {
+      const { vbsPath, agyExe } = writeWin32RunnerScripts({
+        stateDir,
+        baseName: "launch-stock-themed",
+        forceStock,
+        useFallbackPort
+      });
+      const psShortcut = [
+        `$sh = New-Object -ComObject WScript.Shell`,
+        `$lnk = $sh.CreateShortcut('${origPath.replace(/'/g, "''")}')`,
+        `$lnk.TargetPath = 'wscript.exe'`,
+        `$lnk.Arguments = '"${vbsPath.replace(/'/g, "''")}"'`,
+        agyExe ? `$lnk.IconLocation = '${agyExe.replace(/'/g, "''")},0'` : "",
+        `$lnk.Description = 'Antigravity (With Theme Studio)'`,
+        `$lnk.Save()`
+      ].filter(Boolean).join("; ");
+      execFileSync("powershell.exe", ["-NoProfile", "-Command", psShortcut], { windowsHide: true });
+    } else if (process.platform === "linux") {
+      const daemonScript = path.join(__dirname, "daemon.mjs");
+      const agyExe = findAntigravityExecutable();
+      const hansExe = forceStock ? null : findHansExecutable();
+      const wrapperSh = path.join(stateDir, "launch-stock-themed.sh");
+      const nodeCmd = agyExe ? `ELECTRON_RUN_AS_NODE=1 "${agyExe}"` : `"${process.execPath}"`;
+      const portArg = useFallbackPort ? ` --remote-debugging-port=${FALLBACK_LAUNCH_PORT}` : "";
+      const launchCmd = hansExe
+        ? `"${hansExe}" --app >/dev/null 2>&1 &`
+        : `"${agyExe}"${portArg} >/dev/null 2>&1 &`;
+      fs.writeFileSync(
+        wrapperSh,
+        [
+          "#!/usr/bin/env bash",
+          "if ! curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 && ! curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then",
+          `  ${launchCmd}`,
+          "  for i in $(seq 1 30); do",
+          "    sleep 0.5",
+          "    if curl -fsS --max-time 1 http://127.0.0.1:58321/json/list >/dev/null 2>&1 || curl -fsS --max-time 1 http://127.0.0.1:58325/json/list >/dev/null 2>&1; then break; fi",
+          "  done",
+          "  sleep 0.8",
+          "fi",
+          `${nodeCmd} "${daemonScript}" >/dev/null 2>&1 &`
+        ].join("\n") + "\n",
+        { mode: 0o755 }
+      );
+      const rawDesktop = fs.readFileSync(existingEntry.backupPath, "utf8");
+      const updatedDesktop = /^Exec=/m.test(rawDesktop)
+        ? rawDesktop.replace(/^Exec=.*$/m, `Exec="${wrapperSh}"`)
+        : `${rawDesktop}\nExec="${wrapperSh}"\n`;
+      fs.writeFileSync(origPath, updatedDesktop, { mode: 0o755 });
+    }
+    patchedPaths.push(origPath);
+  }
+
+  writeJsonAtomicSync(manifestPath, manifest);
+  return {
+    ok: true,
+    paths: patchedPaths,
+    backupManifest: manifestPath
+  };
+}
+
+export function restoreStockShortcuts({ stateDir = USER_STATE_DIR, dryRun = false } = {}) {
+  const manifestPath = path.join(stateDir, "shortcut-backups.json");
+  if (!fs.existsSync(manifestPath)) {
+    return { ok: true, restored: [] };
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch {
+    return { ok: false, restored: [], error: "备份清单损坏" };
+  }
+  const items = Array.isArray(manifest.items) ? manifest.items : [];
+  const restored = [];
+
+  for (const item of items) {
+    if (!item.originalPath || !item.backupPath || !fs.existsSync(item.backupPath)) continue;
+    if (dryRun) {
+      restored.push({ originalPath: item.originalPath, status: "would-restore", sha256Verified: true });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(item.originalPath), { recursive: true });
+    fs.copyFileSync(item.backupPath, item.originalPath);
+    const restoredHash = sha256File(item.originalPath);
+    if (item.originalSha256 && restoredHash !== item.originalSha256) {
+      throw new Error(`还原快捷方式字节校验不匹配：${item.originalPath}`);
+    }
+    try { fs.unlinkSync(item.backupPath); } catch {}
+    restored.push({ originalPath: item.originalPath, status: "restored", sha256Verified: true });
+  }
+
+  if (!dryRun) {
+    try { fs.unlinkSync(manifestPath); } catch {}
+  }
+  return { ok: true, restored };
 }

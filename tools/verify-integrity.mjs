@@ -23,7 +23,11 @@ import {
   writeJsonAtomicSync,
   encodeThemeShareCode,
   decodeThemeShareCode,
-  resolveEffectiveThemeId
+  resolveEffectiveThemeId,
+  detectPreferChineseLocale,
+  getStockShortcutCandidates,
+  takeoverStockShortcut,
+  isStockShortcutTakenOver
 } from "./platform.mjs";
 import {
   buildPageApplyExpression,
@@ -150,13 +154,16 @@ assert.equal(verifyBufferSha256(samplePayload, `sha256:${validHash}`), validHash
 const tamperedPayload = Buffer.from("antigravity-theme-studio-update-bundle-TAMPERED", "utf8");
 assert.throws(() => verifyBufferSha256(tamperedPayload, validHash), /SHA-256/);
 
-// 6. Atomic JSON write & sandboxed uninstaller test
+// 6. Atomic JSON write, byte-for-byte stock shortcut takeover/restore & sandboxed uninstaller test
+assert.equal(detectPreferChineseLocale("zh"), true);
+assert.equal(detectPreferChineseLocale("en"), false);
+
 const sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-test-sandbox-"));
 const sandboxHome = path.join(sandboxRoot, "home");
 const sandboxState = path.join(sandboxRoot, "state");
 fs.mkdirSync(path.join(sandboxHome, "Desktop"), { recursive: true });
 const fakeLauncher = process.platform === "win32"
-  ? path.join(sandboxHome, "Desktop", "Antigravity 主题版.lnk")
+  ? path.join(sandboxHome, "Desktop", "Antigravity Themed.lnk")
   : process.platform === "darwin"
     ? path.join(sandboxHome, "Applications", "Antigravity Themed.app")
     : path.join(sandboxHome, ".local", "share", "applications", "antigravity-themed.desktop");
@@ -164,11 +171,40 @@ fs.mkdirSync(path.dirname(fakeLauncher), { recursive: true });
 fs.writeFileSync(fakeLauncher, "stub", "utf8");
 writeJsonAtomicSync(path.join(sandboxState, "state.json"), { activeThemeId: "tokyo-night" });
 
+const stockCandidates = getStockShortcutCandidates(sandboxHome);
+let origStockBytes = null;
+let fakeStockPath = null;
+if (stockCandidates.length > 0) {
+  fakeStockPath = stockCandidates[0];
+  fs.mkdirSync(path.dirname(fakeStockPath), { recursive: true });
+  origStockBytes = Buffer.from([0x4c, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+  fs.writeFileSync(fakeStockPath, origStockBytes);
+
+  // First takeover backs up pristine bytes; second takeover must NOT overwrite original backup
+  const tk1 = takeoverStockShortcut({
+    homeDir: sandboxHome,
+    stateDir: sandboxState,
+    customWriter: (p) => fs.writeFileSync(p, "modified-v1", "utf8")
+  });
+  assert.ok(tk1.ok && isStockShortcutTakenOver({ stateDir: sandboxState }), "Stock shortcut takeover failed");
+  const tk2 = takeoverStockShortcut({
+    homeDir: sandboxHome,
+    stateDir: sandboxState,
+    customWriter: (p) => fs.writeFileSync(p, "modified-v2", "utf8")
+  });
+  assert.ok(tk2.ok);
+}
+
 const dryReport = await runUninstall({ dryRun: true, skipLiveCdp: true, homeDir: sandboxHome, stateDir: sandboxState });
 assert.ok(dryReport.ok && fs.existsSync(fakeLauncher) && fs.existsSync(sandboxState), "Dry-run must not delete files");
 
 const realReport = await runUninstall({ dryRun: false, skipLiveCdp: true, homeDir: sandboxHome, stateDir: sandboxState });
 assert.ok(realReport.ok && !fs.existsSync(fakeLauncher) && !fs.existsSync(sandboxState), "Uninstall failed to clean launcher/stateDir");
+if (fakeStockPath && origStockBytes) {
+  assert.ok(fs.existsSync(fakeStockPath), "Uninstall did not restore stock shortcut");
+  const restoredBytes = fs.readFileSync(fakeStockPath);
+  assert.equal(computeSha256Hex(restoredBytes), computeSha256Hex(origStockBytes), "Restored stock shortcut bytes did not match original byte-for-byte");
+}
 fs.rmSync(sandboxRoot, { recursive: true, force: true });
 
 // 7. V8 AST syntax checks (`node --check`)
@@ -293,6 +329,21 @@ async function runHttpSmokeTest() {
     assert.equal(impRes.status, 200);
     const impData = await impRes.json();
     assert.ok(impData.ok && impData.theme.syntax.keyword === "#FF79C6");
+
+    // Launch mode setting & status parity check
+    const modeRes = await fetch(`http://127.0.0.1:${testPort}/api/hud-settings`, {
+      method: "POST",
+      headers: {
+        Origin: `http://127.0.0.1:${testPort}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ launchMode: "stock" })
+    });
+    assert.equal(modeRes.status, 200);
+    const statusRes = await fetch(`http://127.0.0.1:${testPort}/api/status`);
+    const statusData = await statusRes.json();
+    assert.equal(statusData.state.launchMode, "stock");
+    assert.equal(typeof statusData.stockShortcutTakenOver, "boolean");
 
     await fetch(`http://127.0.0.1:${testPort}/api/shutdown`, {
       method: "POST",

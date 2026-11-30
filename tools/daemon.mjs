@@ -287,11 +287,13 @@ async function evalOneShot(wsUrl, expression) {
   });
 }
 
-async function launchClientIfNeeded() {
+async function launchClientIfNeeded(forceStock = false) {
   const existing = await discoverPages();
   if (existing.connected) return;
 
-  const hansExe = findHansExecutable();
+  const state = loadUserState();
+  const preferStock = forceStock || state.launchMode === "stock";
+  const hansExe = preferStock ? null : findHansExecutable();
   if (hansExe) {
     const args = process.platform === "win32" ? ["--app", "--nogui"] : ["--app"];
     const env = { ...process.env };
@@ -308,7 +310,6 @@ async function launchClientIfNeeded() {
 
   const agyExe = findAntigravityExecutable();
   if (agyExe) {
-    const state = loadUserState();
     const launchArgs = state.allowFallbackPort !== false ? [`--remote-debugging-port=${FALLBACK_LAUNCH_PORT}`] : [];
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -387,7 +388,7 @@ async function main() {
   ensureStateDir();
 
   if (args.includes("--launch")) {
-    await launchClientIfNeeded();
+    await launchClientIfNeeded(args.includes("--stock"));
   }
 
   if (fs.existsSync(DAEMON_LOCK_FILE)) {

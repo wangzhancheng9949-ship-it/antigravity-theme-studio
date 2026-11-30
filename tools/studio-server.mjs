@@ -26,7 +26,10 @@ import {
   findHansExecutable,
   openExternalUrl,
   ensureDaemonRunning,
-  createCrossPlatformLauncher
+  createCrossPlatformLauncher,
+  isStockShortcutTakenOver,
+  takeoverStockShortcut,
+  restoreStockShortcuts
 } from "./platform.mjs";
 import {
   getLocalVersion,
@@ -297,6 +300,7 @@ const server = http.createServer(async (req, res) => {
         connected: cdp.connected,
         runningWithoutCdp: clientRunningPlain,
         hansInstalled: Boolean(findHansExecutable()),
+        stockShortcutTakenOver: isStockShortcutTakenOver(),
         port: cdp.port,
         pageCount: cdp.pages.length,
         state,
@@ -506,10 +510,30 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/create-launcher") {
+      const body = await readJsonBody(req);
       saveUserState({ autoPersist: true });
       ensureDaemonRunning();
-      const result = createCrossPlatformLauncher();
+      const result = createCrossPlatformLauncher({
+        lang: body.lang || "",
+        mode: body.mode || ""
+      });
       sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/takeover-shortcut") {
+      const body = await readJsonBody(req);
+      if (body.action === "restore") {
+        const resRestore = restoreStockShortcuts();
+        sendJson(res, 200, { ok: resRestore.ok, takenOver: false, ...resRestore });
+        return;
+      }
+      const resTakeover = takeoverStockShortcut({ forceStock: body.forceStock !== false });
+      if (resTakeover.ok) {
+        saveUserState({ autoPersist: true });
+        ensureDaemonRunning();
+      }
+      sendJson(res, 200, { ...resTakeover, takenOver: Boolean(resTakeover.ok) });
       return;
     }
 
@@ -518,6 +542,7 @@ const server = http.createServer(async (req, res) => {
       const patch = {};
       if (typeof body.showQuickButton === "boolean") patch.showQuickButton = body.showQuickButton;
       if (typeof body.autoCheckUpdate === "boolean") patch.autoCheckUpdate = body.autoCheckUpdate;
+      if (body.launchMode === "auto" || body.launchMode === "stock") patch.launchMode = body.launchMode;
       const savedState = saveUserState(patch);
       ensureDaemonRunning();
       const live = await syncHudToRunningPages(savedState);

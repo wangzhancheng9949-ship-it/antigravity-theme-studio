@@ -1,6 +1,6 @@
 {
   "name": "antigravity-theme-studio",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": false,
   "type": "module",
   "description": "Cross-platform visual theme studio, VS Code theme importer, persistent CDP CSS remapper, procedural wallpapers, and day/night scheduler for Google Antigravity 2.0.",

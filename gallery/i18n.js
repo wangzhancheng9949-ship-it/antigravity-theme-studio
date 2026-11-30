@@ -147,7 +147,14 @@
       toastLaunchingClient: "🚀 正在拉起 Antigravity 主题版并连接调试端口，请稍候…",
       toastLaunchedConnected: "🟢 已成功启动并连接 Antigravity（端口 {port}）！正在应用当前皮肤…",
       toastLaunchedStarting: "🚀 已发起启动！待客户端窗口加载完成后点「重新检测」即可连接。",
-      toastPleaseClosePlainFirst: "⚠️ 检测到 Antigravity 已在运行（无端口模式）：为避免打断你的对话，请先手动关闭客户端窗口，再点此按钮启动！"
+      toastPleaseClosePlainFirst: "⚠️ 检测到 Antigravity 已在运行（无端口模式）：为避免打断你的对话，请先手动关闭客户端窗口，再点此按钮启动！",
+      launchModeAuto: "🌐 启动偏好：优先汉化",
+      launchModeStock: "🌐 启动偏好：仅英文原版",
+      takeoverBtnIdle: "🔗 接管桌面原版图标",
+      takeoverBtnActive: "✓ 已接管原版图标（点此还原）",
+      toastTakeoverDone: "✅ 已无损备份并升级桌面原版图标！下次直接双击原本的 Antigravity 图标即自带换肤功能",
+      toastRestoreDone: "↺ 已将桌面原版 Antigravity 图标逐字节还原为官方初始状态",
+      toastTakeoverUnsupported: "提示：{msg}"
     },
     en: {
       pageTitle: "Antigravity Theme Studio — Cross-Platform Visual Theme Studio",
@@ -293,7 +300,14 @@
       toastLaunchingClient: "🚀 Launching Antigravity in themed mode and waiting for port…",
       toastLaunchedConnected: "🟢 Launched and connected (port {port})! Applying current theme…",
       toastLaunchedStarting: "🚀 Launch initiated! Click 'Recheck' once the window finishes loading.",
-      toastPleaseClosePlainFirst: "⚠️ Antigravity is already open without a debug port. Please close the window first so your work isn't interrupted, then click Launch!"
+      toastPleaseClosePlainFirst: "⚠️ Antigravity is already open without a debug port. Please close the window first so your work isn't interrupted, then click Launch!",
+      launchModeAuto: "🌐 Launch: Auto (Hans if installed)",
+      launchModeStock: "🌐 Launch: Stock English Only",
+      takeoverBtnIdle: "🔗 Upgrade Stock Desktop Icon",
+      takeoverBtnActive: "✓ Stock Icon Upgraded (Click to Restore)",
+      toastTakeoverDone: "✅ Backed up & upgraded stock Desktop icon! Double-click Antigravity as usual for live themes.",
+      toastRestoreDone: "↺ Restored stock Antigravity Desktop icon byte-for-byte to original",
+      toastTakeoverUnsupported: "Note: {msg}"
     }
   };
 
